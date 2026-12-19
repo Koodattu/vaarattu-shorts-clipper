@@ -9,10 +9,10 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
-from . import caption_correction, context_repair, discover, recordings, render, selection as review_selection, stream_data, tighten, transcribe, twitch_catalog, youtube
+from . import caption_correction, context_repair, discover, recordings, render, selection as review_selection, shorts_editor, stream_data, tighten, transcribe, twitch_catalog, youtube
 from .contracts import CHANNEL_ID, Candidate, RunRequest, Word, source_url
 from .model_choices import effective_config, evaluator_options, preference
-from .llm import Evaluator, ModelAnchorError, ModelOutputError, check_provider, local_server
+from .llm import ASTRA, Evaluator, ModelAnchorError, ModelOutputError, check_provider, local_server
 from .models import model_path
 from .processes import Interrupted, ToolError
 from .storage import atomic_json, digest
@@ -191,6 +191,25 @@ class Pipeline:
     def export_selection(self, selection, transcript, metadata, source, *, audit=False):
         if selection.get("review_policy") == "ranked-v1":
             selection = self.prioritize_selection(selection, transcript)
+        if self.config.get("shorts_editor") and not audit and not selection.get("recovery_version"):
+            folder = self.folder / "inference" / f"{shorts_editor.VERSION}-{self.chain[:16]}"
+
+            def edit():
+                if self.config["provider"] != "openai":
+                    raise ValueError("Select OpenAI to resume final editing.")
+                folder.mkdir(parents=True, exist_ok=True)
+                evaluator = Evaluator(
+                    "openai", self.store, self.run_id, folder, self.config["budget_usd"], self.check, model=ASTRA,
+                )
+                edited = shorts_editor.finalize(
+                    selection, transcript, source, self.settings, evaluator, self.config.get("trim_silence", False),
+                    listen=self.config.get("astra_audio", False),
+                )
+                output = folder / "edits.json"
+                atomic_json(output, edited)
+                return edited, [output]
+
+            selection = self.stage("shorts-editor", edit, shorts_editor.VERSION)
         if audit:
             if selection["review_summary"]["quality_passed"] > 1 and selection["review_summary"]["method"] != "comparison":
                 raise ValueError("Ranking did not complete. Resume to retry before refreshing the review queue.")
@@ -302,6 +321,11 @@ class Pipeline:
                 "reviewed": False,
                 "words": [w.model_dump() for w in words if w.start_us >= start and w.end_us <= end],
             }
+            if item.get("final_edit"):
+                body = shorts_editor.apply_edit(
+                    body, shorts_editor.Edit.model_validate(item["final_edit"]), item["final_reading"],
+                    item.get("heard_transcript", ""),
+                )
             self.store.save_clip(clip_id, self.run_id, 1, body)
             existing_ids.add(clip_id)
         if audit:
@@ -520,12 +544,15 @@ class Pipeline:
             return result, [folder / "review-priority.json"]
 
         # A fallback is useful during ordinary processing, but must be retried on resume.
+        version = review_selection.VERSION
         checkpoint = self.folder / "review-priority.checkpoint.json"
         if checkpoint.exists():
             cached = json.loads(checkpoint.read_text("utf-8"))
             if cached.get("result", {}).get("review_summary", {}).get("warning"):
                 self.chain = hashlib.sha256(f"{self.chain}:retry:{digest(checkpoint)}".encode()).hexdigest()
-        return self.stage("review-priority", operation, review_selection.VERSION)
+            else:
+                version = cached.get("version", version)
+        return self.stage("review-priority", operation, version)
 
     def deliver(self, clip, source, duration_us):
         body, clip_id, revision = clip["body"], clip["id"], clip["revision"]

@@ -17,6 +17,39 @@ from .processes import ToolError
 from .storage import Store, atomic_json, digest
 
 
+def review_history(settings):
+    """Report observed outcomes by original queue version, never treating unseen clips as rejects."""
+    from .transcribe import caption_language
+
+    groups = {}
+    with sqlite3.connect((settings.work / "state.sqlite3").as_uri() + "?mode=ro", uri=True) as db:
+        rows = db.execute("""
+            SELECT json_extract(r.result, '$.review_summary.version'),
+                   json_extract(r.config, '$.shorts_editor'), json_extract(r.config, '$.astra_audio'),
+                   c.revision, c.body, v.status
+            FROM clips c JOIN runs r ON r.id=c.run_id
+            JOIN clip_reviews v ON v.clip_id=c.id AND v.revision=c.revision
+            WHERE json_extract(c.body, '$.review_selected')=1
+            AND v.status IN ('ready_to_post','not_approved')
+        """)
+        for version, edited, audio, revision, body, status in rows:
+            key = (version or "unknown") + (" + Astra audio" if audio else " + Astra" if edited else "")
+            group = groups.setdefault(key, dict(reviewed=0, approved=0, approved_after_revision=0,
+                                                english=0, english_approved=0, first_five=0, first_five_approved=0))
+            clip = json.loads(body)
+            approved = status == "ready_to_post"
+            group["reviewed"] += 1
+            group["approved"] += approved
+            group["approved_after_revision"] += approved and revision > 1
+            if caption_language(clip["words"]) == "en":
+                group["english"] += 1
+                group["english_approved"] += approved
+            if 0 < (clip.get("review_rank") or 0) <= 5:
+                group["first_five"] += 1
+                group["first_five_approved"] += approved
+    return groups
+
+
 def saved_record(settings, table, record_id):
     if table not in {"runs", "clips"}:
         raise ValueError("Choose a saved run or clip.")

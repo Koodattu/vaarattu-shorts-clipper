@@ -8,10 +8,11 @@ from typing import Literal
 from pydantic import Field, create_model
 
 from .contracts import Contract, Scores
+from .transcribe import caption_language
 from .llm import ModelOutputError, ModelRankingError
 
 REVIEW_LIMIT = 10
-VERSION = "ranked-v3"
+VERSION = "ranked-v4"
 COMPARISON_SIZE = 20
 
 
@@ -26,11 +27,21 @@ class ReviewPriority(Contract):
 
 
 EDITORIAL_STANDARD = """Select for a Finnish-speaking gamer choosing to watch a short clip.
+This creator speaks almost entirely Finnish. The game often speaks English. A dramatic NPC scene,
+cutscene, announcer or teammate carrying the entire moment is not a creator clip. Reject it in any
+language. Ask what is lost if the creator is removed. Preserve just enough of a quoted line to make
+a distinctive reply, mock translation, reversal or deadpan reaction land. A routine acknowledgement
+does not count. English game terms and code switching are normal. Require evidence in the words,
+never infer an unseen reaction. In candidate flags use creator_response only for a clear creator
+contribution to mixed or English dialogue, citing the contribution in the Finnish reason.
 Game references, inside jokes, streamer personality and calm speech are welcome.
 An understandable remark is not automatically worth publishing. Require a concrete viewing reward
-in the speech: a developed comic turn, an engaging event with a consequence, a revealing contrast,
+in the speech: a comic turn, an engaging event with a consequence, a revealing contrast,
 or an explanation/opinion supported by a specific reason or example that makes it interesting.
-A brief joke can deliver that reward immediately; a story may need substantial setup. Judge the
+A compact contradiction is a complete joke even when the speaker repeats the premise or stumbles
+after the punchline. An unexpected before/after detail in a game mechanic followed by a dry
+verdict is a complete take if it gives the viewer something specific to notice. No extra argument,
+laugh or escalation is required. A story may need substantial setup. Judge the
 whole moment, not loudness, profanity, topic popularity or an attention-grabbing first sentence.
 Skip ordinary status updates, item/stat comparisons, coordination, passing preferences, unanswered
 questions, generic complaints and chat replies unless they develop into something worth watching.
@@ -157,6 +168,13 @@ def compare_pool(pool, words, evaluator):
     return ordered, judgments, calls
 
 
+def same_moment(item, other):
+    if item["candidate"]["idea_word_id"] == other["candidate"]["idea_word_id"]:
+        return True
+    overlap = min(item["end_us"], other["end_us"]) - max(item["start_us"], other["start_us"])
+    return 2 * overlap >= min(i["end_us"] - i["start_us"] for i in (item, other))
+
+
 def prioritize(selection, words, evaluator):
     result = {**selection, "verified": [dict(v) for v in selection["verified"]]}
     pool = {}
@@ -171,6 +189,10 @@ def prioritize(selection, words, evaluator):
                 reasons.append(f"{key.capitalize()} score below {minimum}/4.")
         item.pop("priority_reason", None)
         item.update(review_selected=False, review_exclusion_reasons=reasons, review_rank=None)
+        if not reasons and "creator_response" not in c.get("flags", []):
+            excerpt = [w for w in words if item["start_us"] <= w["start_us"] and w["end_us"] <= item["end_us"]]
+            if caption_language(excerpt) == "en":
+                reasons.append("English dialogue without a clear streamer response.")
         if not reasons:
             pool[f"candidate-{i}"] = item
     ordered = sorted(
@@ -201,15 +223,11 @@ def prioritize(selection, words, evaluator):
                 )
         if item["review_exclusion_reasons"]:
             continue
-        duplicate = any(
-            item["candidate"]["idea_word_id"] == old["candidate"]["idea_word_id"]
-            or max(0, min(item["end_us"], old["end_us"]) - max(item["start_us"], old["start_us"]))
-            >= 0.5 * min(item["end_us"] - item["start_us"], old["end_us"] - old["start_us"])
-            for old in chosen
-        )
+        duplicate = any(same_moment(item, old) for old in chosen)
         if duplicate:
             item["review_exclusion_reasons"].append("A higher-ranked clip covers the same moment.")
         elif len(chosen) >= REVIEW_LIMIT:
+            item["review_reserve"] = True
             item["review_exclusion_reasons"].append(f"Outside the first {REVIEW_LIMIT} review candidates.")
         else:
             item["review_selected"] = True

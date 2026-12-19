@@ -68,6 +68,7 @@ def main():
     compare.add_argument(
         "--budget", type=float, help="Combined API dollar limit for both efforts; defaults to saved limit"
     )
+    sub.add_parser("evaluate-shorts", help="Summarize saved reviews and dialogue flags offline")
     benchmark = sub.add_parser(
         "benchmark-render", help="Render isolated CPU/NVIDIA comparison copies of a saved clip"
     )
@@ -91,6 +92,11 @@ def main():
         from .models import prepare
 
         print(prepare(settings, args.model))
+        return
+    if args.command == "evaluate-shorts":
+        from .evaluation import review_history
+
+        print(json.dumps(review_history(settings), indent=2))
         return
     settings.initialize()
     if args.command == "review-all":

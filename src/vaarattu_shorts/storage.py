@@ -385,7 +385,9 @@ class Store:
             "reserved_usd": None if codex else run["reserved"],
             "budget_usd": None if codex else limit,
             "request_count": len(requests),
-            "unreported_requests": sum(any(r.get(f) is None for f in fields[:2]) for r in requests),
+            "unreported_requests": sum(
+                r.get("audio_seconds") is None and any(r.get(f) is None for f in fields[:2]) for r in requests
+            ),
             "reported_counts": {field: sum(r.get(field) is not None for r in requests) for field in fields},
             **totals,
             "total_tokens": totals["input_tokens"] + totals["output_tokens"],

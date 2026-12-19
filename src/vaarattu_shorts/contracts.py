@@ -160,10 +160,16 @@ class RunRequest(ModelSelection):
     trim_silence: bool = True
     final_transcription: bool = False
     correct_captions: bool = False
+    shorts_editor: bool = False
+    astra_audio: bool = False
 
     @model_validator(mode="after")
     def normalize(self):
         self.video = recording_id(self.video)
+        if self.astra_audio and not self.shorts_editor:
+            raise ValueError("Enable the Shorts editor before sending clip audio to Astra.")
+        if self.shorts_editor and (self.provider != "openai" or self.final_transcription or self.correct_captions):
+            raise ValueError("Use the OpenAI Shorts editor by itself for final captions.")
         if self.provider not in {"local", "codex"} and self.budget_usd <= 0:
             raise ValueError("Set a spending limit for the selected API provider.")
         if self.provider == "codex":

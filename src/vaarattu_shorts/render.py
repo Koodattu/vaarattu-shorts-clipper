@@ -126,22 +126,44 @@ def align(settings, source_audio, section, requested_start, folder, check, clip_
 
 def caption_cues(words, start_us, end_us):
     selected = [w for w in words if w.start_us >= start_us and w.end_us <= end_us]
-    cues, group = [], []
-    for word in selected:
-        text = " ".join(w.text for w in [*group, word])
-        if group and (
-            len(text) > 30
-            or len(group) >= 4
-            or word.start_us - group[-1].end_us > 450000
-            or word.end_us - group[0].start_us > 3000000
-        ):
-            cues.append(group)
-            group = []
-        group.append(word)
-    if group:
-        cues.append(group)
+    # Choose phrase breaks across the excerpt so a short last word does not flash by itself.
+    n = len(selected)
+    costs = [float("inf")] * n + [0]
+    breaks = {}
+    for i in reversed(range(n)):
+        start = selected[i].start_us
+        for j in range(i + 1, min(n, i + 4) + 1):
+            group = selected[i:j]
+            length = len(" ".join(w.text for w in group))
+            spoken_end = max(w.end_us for w in group)
+            if j > i + 1 and (
+                length > 30 or spoken_end - start > 3000000
+                or group[-1].start_us - group[-2].end_us > 450000
+            ):
+                break
+            # A brief unhighlighted hold can use silence, never time from the next phrase.
+            next_start = selected[j].start_us if j < n else end_us
+            target = start + max(650000, length * 45000)
+            until = min(next_start, max(spoken_end, min(spoken_end + 300000, target)))
+            seconds = (until - start) / 1e6
+            penalty = 1 + 8 * max(0, 0.65 - seconds) + 6 * max(0, length / 28 - seconds)
+            penalty += sum(2 for w in group[:-1] if w.text.endswith((".", "!", "?")))
+            if group[-1].text.endswith((".", "!", "?", ",")):
+                penalty -= 0.5
+            if j < n and group[-1].text.casefold() in {"ja", "mutta", "että", "kun", "tai"}:
+                penalty += 0.6
+            if j < n and (group[-1].text.isdigit() or selected[j].text.casefold() == "of"
+                          or group[-1].text.casefold() == "of"):
+                penalty += 0.8
+            if penalty + costs[j] < costs[i]:
+                costs[i] = penalty + costs[j]
+                breaks[i] = (j, max(start + 1, until))
     result = []
-    for group in cues:
+    i = 0
+    while i < n:
+        j, until = breaks[i]
+        group = selected[i:j]
+        i = j
         text = " ".join(w.text for w in group)
         middle = None
         # Two short lines prevent long Finnish compounds from disappearing off the canvas.
@@ -155,7 +177,7 @@ def caption_cues(words, start_us, end_us):
         result.append(
             {
                 "start_us": group[0].start_us - start_us,
-                "end_us": max(w.end_us for w in group) - start_us,
+                "end_us": until - start_us,
                 "text": text,
                 "words": group,
                 "line_break": middle,
@@ -210,6 +232,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     # One event per timing interval avoids stacking duplicate phrases during overlapping ASR words.
     boundaries = sorted(
         {max(0, (t - start) // 10000) * 10000 for w in selected for t in (w.start_us, w.end_us)}
+        | {c["end_us"] // 10000 * 10000 for c in cues}
     )
     for left, right in zip(boundaries, boundaries[1:]):
         active = [c for c in cues if c["start_us"] // 10000 * 10000 <= left < c["end_us"] // 10000 * 10000]
@@ -300,7 +323,7 @@ def render_clip(settings, section, mapping, body, layout, words, folder, check):
     atomic_json(folder / "captions.source.words.json", [w.model_dump() for w in selected_words])
     atomic_json(folder / "pacing.json", edit_plan)
     if edit_plan.get("speech_removed"):
-        flags.append(f"Removed {len(edit_plan['speech_removed'])} approved speech passages; check the joins.")
+        flags.append(f"Removed {len(edit_plan['speech_removed'])} speech passages. Check the joins.")
     elif edit_plan["removed"]:
         flags.append(
             f"Shortened {(end - start) / 1e6 - duration:.1f}s of pauses between transcript words; check the pacing."

@@ -152,3 +152,22 @@ test("single video also validates API budget before creating a run",async()=>{
   assert.match(nodes.get("error").textContent,/spending limit/);
   assert.equal(nodes.get("run-button").disabled,false);
 });
+test("shorts audio refinement is opt-in and limited to OpenAI runs",async()=>{
+  const {nodes,context}=await setup();
+  assert.equal(context.runRequest().shorts_editor,undefined);
+  nodes.get("shorts-editor").checked=true;
+  nodes.get("shorts-editor").onchange();
+  assert.equal(context.runRequest().shorts_editor,true);
+  assert.equal(context.runRequest().astra_audio,undefined);
+  assert.equal(nodes.get("astra-audio-option").hidden,false);
+  nodes.get("astra-audio").checked=true;
+  assert.equal(context.runRequest().astra_audio,true);
+  assert.equal(nodes.get("correct-captions").disabled,true);
+  nodes.get("provider").value="local";
+  nodes.get("provider").onchange();
+  assert.equal(nodes.get("shorts-editor-option").hidden,true);
+  assert.equal(nodes.get("astra-audio").checked,false);
+  assert.equal(context.runRequest().astra_audio,undefined);
+  assert.equal(context.runRequest().shorts_editor,undefined);
+  assert.equal(nodes.get("correct-captions").disabled,false);
+});

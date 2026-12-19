@@ -41,7 +41,7 @@ def fingerprint(body):
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def validate(proposal, body):
+def validate(proposal, body, *, verified_splits=None):
     words = {w["id"]: w for w in body["words"]}
     removed = {key for cut in body.get("speech_cuts", []) for key in cut["word_ids"]}
     limit = min(12, max(1, math.ceil(len(words) * 0.2)))
@@ -60,7 +60,9 @@ def validate(proposal, body):
             or len(old["text"].split()) != 1
             or replacement == old["text"].strip()
             or not replacement
-            or any(c.isspace() or ord(c) < 32 for c in replacement)
+            or any(ord(c) < 32 for c in replacement)
+            or (any(c.isspace() for c in replacement)
+                and (verified_splits or {}).get(change.word_id) != replacement)
             or not any(c.isalnum() for c in replacement)
             or len(replacement) > max(24, len(old["text"].strip()) * 2)
         ):
@@ -111,9 +113,9 @@ def propose(body, transcript, evaluator):
     return result
 
 
-def apply(body, changes, *, automatic=False):
+def apply(body, changes, *, automatic=False, verified_splits=None):
     proposal = Corrections(changes=changes)
-    validate(proposal, body)
+    validate(proposal, body, verified_splits=verified_splits)
     replacements = {c.word_id: c.replacement.strip() for c in proposal.changes}
     return {
         **body,

@@ -133,9 +133,20 @@ async function init(){const state=await api("/api/status");token=state.token;con
   providerStatus=state;
   initWorkspaceModel(state);
   $("setup-status").textContent=state.models.turbo?"Turbo is prepared.":"Prepare Turbo and your selected LLM before running. See docs/setup.md.";
-  $("final-transcription").disabled=!state.models["large-v3"];
+  function updateFinalEditor(){
+    const available=effectiveModel($("provider").value).provider==="openai";
+    $("shorts-editor-option").hidden=!available;
+    const editing=available&&$("shorts-editor").checked;
+    $("astra-audio-option").hidden=!editing;
+    if(!editing)$("astra-audio").checked=false;
+    $("final-transcription").disabled=editing||!state.models["large-v3"];
+    $("correct-captions").disabled=editing;
+    $("final-transcription-status").hidden=editing;
+    if(editing){$("final-transcription").checked=false;$("correct-captions").checked=false;}
+  }
+  $("shorts-editor").onchange=updateFinalEditor;
   $("final-transcription-status").textContent=state.models["large-v3"]?"Large-v3 is prepared. Refines selected clips before rendering; Turbo still scans the full recording.":"Prepare large-v3 to enable final caption refinement. See docs/setup.md.";
-  $("provider").onchange=()=>{const p=effectiveModel($("provider").value).provider,codex=p==="codex",local=p==="local";$("budget").disabled=codex||local||workspaceModel.choice!=="default";$("budget").required=!codex&&!local;$("budget-field").hidden=codex||local;$("local-settings").hidden=!local;$("codex-note").hidden=!codex;$("reasoning-settings").hidden=!codex&&p!=="openai";};$("provider").onchange();
+  $("provider").onchange=()=>{updateFinalEditor();const p=effectiveModel($("provider").value).provider,codex=p==="codex",local=p==="local";$("budget").disabled=codex||local||workspaceModel.choice!=="default";$("budget").required=!codex&&!local;$("budget-field").hidden=codex||local;$("local-settings").hidden=!local;$("codex-note").hidden=!codex;$("reasoning-settings").hidden=!codex&&p!=="openai";};$("provider").onchange();
   await layouts();restoreLayout();await refresh();
 }
 $("job-concurrency").onchange=async()=>{const select=$("job-concurrency");select.disabled=true;try{const result=await api("/api/concurrency",{method:"POST",body:JSON.stringify({max_concurrent_jobs:Number(select.value)})});concurrencyLimit=result.max_concurrent_jobs;await refresh();}catch(e){select.value=String(concurrencyLimit);error(e.message);}finally{select.disabled=false;}};
@@ -147,6 +158,10 @@ function runRequest(){
     throw new Error("Set an API spending limit per recording above $0 and up to $100 before starting.");
   }
   const body={video:$("video").value,asr:"turbo",provider:selectedProvider,local_model:$("local-model").value,context_size:Number($("context").value),budget_usd:budget,layout_id:$("layout").value,stream_id:$("stream-id").value?Number($("stream-id").value):null,stream_offset_seconds:$("stream-offset").value?Number($("stream-offset").value):null,alignment_confirmed:$("alignment").checked,discovery_reasoning:$("discovery-reasoning").value||"low",verification_reasoning:$("verification-reasoning").value||"low",video_encoder:$("video-encoder").value||"h264_nvenc",trim_silence:$("trim-silence").checked,final_transcription:$("final-transcription").checked,correct_captions:$("correct-captions").checked};
+  if(selectedProvider==="openai"&&$("shorts-editor").checked){
+    body.shorts_editor=true;
+    if($("astra-audio").checked)body.astra_audio=true;
+  }
   if(selectedProvider==="codex")body.codex_model=profile.codex_model||"gpt-6-luna";
   return {...body,...modelFields(profile)};
 }
@@ -353,6 +368,7 @@ async function detail(){
   const usageDetails=text("details","","usage-details disclosure");usageDetails.id="run-usage";usageDetails.open=Boolean(usageOpen);
   usageDetails.append(text("summary","Processing details & usage"));
   usageDetails.append(text("p",`Turbo · CUDA FP16 · ${run.config.asr_batch_size?`batch size ${run.config.asr_batch_size}`:"unbatched"}${run.config.asr_flash_attention?" · Flash Attention requested":""}`,"muted"));
+  if(run.config.shorts_editor)usageDetails.append(text("p",run.config.astra_audio?"GPT-Transcribe and Astra checked the shortlisted audio.":"GPT-Transcribe checked the audio. Astra edited the text.","muted"));
   if(run.config.final_transcription)usageDetails.append(text("p","Final clip captions: large-v3 · selected sections only.","muted"));
   const usage=run.usage, count=n=>n.toLocaleString();
   if(usage.estimated_cost_usd==null)usageDetails.append(text("p",`Codex · ${usage.models_used?.join(", ")||run.config.codex?.model||"gpt-6-luna"} · subscription usage · monetary cost unavailable.`,"muted"));

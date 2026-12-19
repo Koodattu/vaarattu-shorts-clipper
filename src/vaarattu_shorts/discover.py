@@ -7,8 +7,9 @@ from .contracts import MAX_CLIP_US, MIN_CLIP_US, Candidate, Proposals, Word
 from .llm import ModelAnchorError, ModelOutputError
 from .storage import atomic_json
 from .selection import EDITORIAL_STANDARD
+from .transcribe import caption_language
 
-VERSION = "conversation-v11"
+VERSION = "conversation-v14"
 VERIFICATION_LIMIT = 20
 EDITORIAL_EXCLUSIONS = {"insufficient_editorial_value", "duplicate_moment", "outside_verification_budget"}
 CORE_US = 360000000
@@ -42,7 +43,17 @@ when requested, must describe the speech rather than make a weak excerpt sound i
 
 DISCOVERY_SYSTEM = SYSTEM + """Propose only distinct moments with substance at least 3, including
 worthwhile moments needing context. Omit rejected or weak material instead of listing it with caveats.
-Use the available surrounding speech to include the rewarding continuation before proposing a cut.
+Start with the streamer's payoff, including very short reactions buried
+inside routine play. Then work backwards to the earliest words a first-time viewer needs.
+Read across a brief raid call or interruption if the same story resumes. A later editor can
+remove an unrelated aside. Preserve the whole thought when choosing the continuous excerpt.
+Look for the contrast between a prediction and its outcome, a callback, an absurd comparison,
+a short reply that changes the meaning, or a quiet punchline after a pause. Check nearby speech
+for the cause and consequence. Do not equate an English scripted monologue with a streamer story.
+For example, a boss saying "You will die" followed by "joo" is background dialogue. If the
+streamer promises a flawless run then says "no se kesti kolme sekuntia", include both beats.
+Judge speech, not ASR spelling. Never silently supply a missing outcome. Give no bonus for noise,
+shouting or swearing. A specific observation may stand alone without an elaborate setup.
 Do not propose multiple overlapping cuts of the same moment. Do not fill each section with a clip.
 Return all moments that meet the editorial standard; no target count. Keep each reason to one sentence.
 """
@@ -372,7 +383,16 @@ def discover(transcript, evaluator, progress, enrichment=None, seed=None, region
         if peak_review["skipped"]:
             peak_review["status"] = "partial"
     atomic_json(evaluator.folder / "chat-peak-review.json", peak_review)
-    proposals.sort(key=lambda c: c.scores.priority(), reverse=True)
+    positions = {w.id: i for i, w in enumerate(words)}
+
+    def priority(candidate):
+        span = words[positions[candidate.start_word_id] : positions[candidate.end_word_id] + 1]
+        background = "creator_response" not in candidate.flags and caption_language(
+            [{"text": w.text} for w in span]
+        ) == "en"
+        return (not background, *candidate.scores.priority())
+
+    proposals.sort(key=priority, reverse=True)
     shortlist = []
     for candidate in proposals:
         a, b = resolve(candidate, words)
@@ -421,7 +441,7 @@ def discover(transcript, evaluator, progress, enrichment=None, seed=None, region
         "limit": VERIFICATION_LIMIT,
         "selected": len(shortlist),
         "deferred": sum(i.get("step") == "shortlist" for i in issues),
-        "priority": ["substance", "payoff", "standalone", "fidelity", "opening"],
+        "priority": ["creator_contribution", "substance", "payoff", "standalone", "fidelity", "opening"],
     }
     atomic_json(evaluator.folder / "verification-shortlist.json", shortlist_summary)
     evaluator.report(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import base64
 import hashlib
 import os
 import re
@@ -37,6 +38,7 @@ PROVIDERS = {
     },
 }
 MAX_OUTPUT = 4096
+ASTRA = "gpt-6.3-astra"
 SERVICE_RETRY_DELAYS = (30, 60, 120, 240)
 RETRYABLE_HTTP_STATUS = {408, 429, 500, 502, 503, 504, 520}
 
@@ -84,6 +86,8 @@ def rates(provider, now=None, *, model=None):
     if provider == "gemini":
         return (0.75, 3.75) if now.year == 2026 else (1.50, 7.50)
     if provider == "openai":
+        if model == ASTRA:
+            return 8.00, 40.00
         return (1.00, 5.00) if model == "gpt-6.1-terra" else (0.10, 0.50)
     if provider == "zai":
         return (0.075, 0.25) if now < datetime(2026, 9, 9, 16, tzinfo=timezone.utc) else (0.15, 0.50)
@@ -247,10 +251,13 @@ class Evaluator:
         self.model = PROVIDERS[provider]["model"]
         if provider == "local" and model:
             self.model = model
+        elif provider == "openai" and requested == ASTRA:
+            self.model = ASTRA
         elif provider in {"openai", "codex"} and requested in get_args(ResponsesModel):
             self.model = requested
         # API requests use a conservative 64K envelope, independent of local GPU allocation.
         # API input_size is a UTF-8 byte bound; local input_size uses llama.cpp's tokenizer.
+        self.output_limit = 1536 if self.model == ASTRA else MAX_OUTPUT
         self.discovery_budget = context_size - MAX_OUTPUT - 2048 if provider == "local" else 48000
         self.verification_budget = self.discovery_budget
 
@@ -373,7 +380,7 @@ class Evaluator:
                 "input": prompt,
                 "store": False,
                 "service_tier": "default",
-                "max_output_tokens": MAX_OUTPUT,
+                "max_output_tokens": self.output_limit,
                 "reasoning": {"effort": reasoning_effort},
                 "text": {
                     "format": {
@@ -447,7 +454,7 @@ class Evaluator:
                     schema,
                     f"thinkingLevel:{self.reasoning_override}" if self.provider == "gemini" and self.reasoning_override
                     else self.reasoning_override or reasoning_effort,
-                    MAX_OUTPUT,
+                    self.output_limit,
                     self.context_size,
                     *([self.codex["base_url"]] if self.codex else []),
                 ],
@@ -470,10 +477,16 @@ class Evaluator:
         return None
 
     def call(self, system, prompt, response_type, key, *, validate=None, reasoning_effort="none",
-             output_retry_delays=None, repair_instruction=None):
+             output_retry_delays=None, repair_instruction=None, audio=()):
         self.check()
         schema = response_type.model_json_schema()
         fingerprint = self.request_fingerprint(system, prompt, response_type, reasoning_effort)
+        # Shorts send only 16 kHz mono PCM WAVs. Keep inline media out of saved requests.
+        if audio:
+            if self.provider != "openai" or self.model != ASTRA:
+                raise ValueError("Clip audio requires Astra.")
+            hashes = [(clip, hashlib.sha256(wav).hexdigest()) for clip, wav in audio]
+            fingerprint = hashlib.sha256((fingerprint + json.dumps(hashes)).encode()).hexdigest()
         cache = self.folder / f"{key}-{fingerprint[:16]}.json"
         if cache.exists():
             try:
@@ -493,6 +506,8 @@ class Evaluator:
         while attempt <= output_retries:
             self.check()
             size = self.request_size(system, prompt, response_type)
+            # The audio multiplier is already included in the 20 billed tokens per second.
+            size += sum(20 * math.ceil(len(wav) / 32000) + 32 for _, wav in audio)
             limit = self.context_size - MAX_OUTPUT - 256 if self.provider == "local" else 60000
             if size > limit:
                 raise ValueError(
@@ -504,7 +519,17 @@ class Evaluator:
             input_rate, output_rate = rates(self.provider, model=self.model)
             reserve = 0
             if self.provider != "local":
-                reserve = (size * input_rate + MAX_OUTPUT * output_rate) / 1e6
+                write_rate = input_rate * 1.25 if self.model == ASTRA else input_rate
+                reserve = (size * write_rate + self.output_limit * output_rate) / 1e6
+            log_body = body
+            if audio:
+                log_body = {**body, "audio_sha256": hashes}
+                content = [{"type": "input_text", "text": prompt}]
+                for clip, wav in audio:
+                    content.append({"type": "input_text", "text": f"Clip {clip}"})
+                    content.append({"type": "input_audio", "audio_url":
+                                    "data:audio/wav;base64," + base64.b64encode(wav).decode("ascii")})
+                body = {**body, "input": [{"role": "user", "content": content}]}
             model = self.model
             if self.provider == "local" and model == PROVIDERS["local"]["model"]:
                 model = self.store.get(self.run_id)["config"].get("local_model", "local")
@@ -521,7 +546,7 @@ class Evaluator:
                     "input_usd_per_million": None if self.codex else input_rate,
                     "output_usd_per_million": None if self.codex else output_rate,
                     "budget_usd": self.cap,
-                    "pricing_checked": "2026-11-11" if model == "gpt-6.1-terra" else "2026-09-22" if self.provider == "openai" else "2026-09-06",
+                    "pricing_checked": "2026-12-19" if model == ASTRA else "2026-11-11" if model == "gpt-6.1-terra" else "2026-09-22" if self.provider == "openai" else "2026-09-06",
                     "prompt_sha256": fingerprint,
                     "request_sha256": hashlib.sha256(
                         json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -537,7 +562,7 @@ class Evaluator:
             response = None
             started = time.monotonic()
             # Save only the request body: URLs/headers can contain credentials.
-            atomic_json(self.folder / f"{key}-{request_id}.request.json", body)
+            atomic_json(self.folder / f"{key}-{request_id}.request.json", log_body)
             try:
                 if self.client:
                     response = self.post(self.client, url, headers, body)
@@ -559,6 +584,11 @@ class Evaluator:
                 actual = 0 if self.provider in {"local", "codex"} else None
                 if input_tokens is not None and output_tokens is not None:
                     actual = (input_tokens * input_rate + output_tokens * output_rate) / 1e6
+                    if self.provider == "openai" and self.model == ASTRA:
+                        details = raw["usage"].get("input_tokens_details") or {}
+                        writes = details.get("cache_write_tokens") or 0
+                        hits = measured["cached_input_tokens"] or 0
+                        actual += (writes * 2 - hits * 7.6) / 1e6
                 # Record billed work even when its content is truncated, refused or invalid JSON.
                 self.store.settle(request_id, actual, measured)
                 atomic_json(
