@@ -255,9 +255,11 @@ class Evaluator:
             self.model = ASTRA
         elif provider in {"openai", "codex"} and requested in get_args(ResponsesModel):
             self.model = requested
-        # API requests use a conservative 64K envelope, independent of local GPU allocation.
-        # API input_size is a UTF-8 byte bound; local input_size uses llama.cpp's tokenizer.
         self.output_limit = 1536 if self.model == ASTRA else MAX_OUTPUT
+        if provider == "openai" and self.model == "gpt-6-luna":
+            # Reasoning and the structured response share the same token allowance.
+            self.output_limit = 12288
+        # API input_size is a UTF-8 byte bound; local input_size uses llama.cpp's tokenizer.
         self.discovery_budget = context_size - MAX_OUTPUT - 2048 if provider == "local" else 48000
         self.verification_budget = self.discovery_budget
 

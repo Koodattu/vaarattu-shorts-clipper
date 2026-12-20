@@ -9,7 +9,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
-from . import caption_correction, context_repair, discover, recordings, render, selection as review_selection, shorts_editor, stream_data, tighten, transcribe, twitch_catalog, youtube
+from . import caption_correction, context_repair, discover, recordings, render, selection as review_selection, shorts_alignment, shorts_editor, stream_data, tighten, transcribe, twitch_catalog, youtube
 from .contracts import CHANNEL_ID, Candidate, RunRequest, Word, source_url
 from .model_choices import effective_config, evaluator_options, preference
 from .llm import ASTRA, Evaluator, ModelAnchorError, ModelOutputError, check_provider, local_server
@@ -192,7 +192,11 @@ class Pipeline:
         if selection.get("review_policy") == "ranked-v1":
             selection = self.prioritize_selection(selection, transcript)
         if self.config.get("shorts_editor") and not audit and not selection.get("recovery_version"):
-            folder = self.folder / "inference" / f"{shorts_editor.VERSION}-{self.chain[:16]}"
+            version = shorts_editor.VERSION
+            checkpoint = self.folder / "shorts-editor.checkpoint.json"
+            if checkpoint.exists():
+                version = json.loads(checkpoint.read_bytes()).get("version", version)
+            folder = self.folder / "inference" / f"{version}-{self.chain[:16]}"
 
             def edit():
                 if self.config["provider"] != "openai":
@@ -209,7 +213,7 @@ class Pipeline:
                 atomic_json(output, edited)
                 return edited, [output]
 
-            selection = self.stage("shorts-editor", edit, shorts_editor.VERSION)
+            selection = self.stage("shorts-editor", edit, version)
         if audit:
             if selection["review_summary"]["quality_passed"] > 1 and selection["review_summary"]["method"] != "comparison":
                 raise ValueError("Ranking did not complete. Resume to retry before refreshing the review queue.")
@@ -294,7 +298,7 @@ class Pipeline:
                 )
                 continue
             words = [Word.model_validate(w) for w in transcript["words"]]
-            a, b = item["start_us"], item["end_us"]
+            a, b = item.get("editor_window", (item["start_us"], item["end_us"]))
             previous = max((w.end_us for w in words if w.end_us <= a), default=0)
             following = min((w.start_us for w in words if w.start_us >= b), default=transcript["duration_us"])
             start, end = max(previous, a - 200000), min(following, b + 300000)
@@ -322,10 +326,15 @@ class Pipeline:
                 "words": [w.model_dump() for w in words if w.start_us >= start and w.end_us <= end],
             }
             if item.get("final_edit"):
-                body = shorts_editor.apply_edit(
-                    body, shorts_editor.Edit.model_validate(item["final_edit"]), item["final_reading"],
-                    item.get("heard_transcript", ""),
-                )
+                edit = shorts_editor.Edit.model_validate({"post": None, **item["final_edit"]})
+                heard = item.get("heard_transcript", "")
+                body = shorts_editor.apply_edit(body, edit, item["final_reading"], heard.replace("|", " "))
+                if heard and "editor_window" in item:
+                    body["astra_transcript"] = heard
+                if edit.post and not any(mark in (edit.post.title + edit.post.caption).casefold()
+                                        for mark in ("#", "http://", "https://")):
+                    body["title"] = edit.post.title
+                    body["editor_post"] = edit.post.model_dump()
             self.store.save_clip(clip_id, self.run_id, 1, body)
             existing_ids.add(clip_id)
         if audit:
@@ -391,6 +400,18 @@ class Pipeline:
         return selection
 
     def refine_captions(self, source, duration_us):
+        if self.config.get("astra_audio"):
+            clips = [c for c in self.store.clips(self.run_id)
+                     if c["body"].get("astra_transcript") and c["body"]["status"] == "pending"
+                     and c["revision"] == 1 and not c["body"].get("reviewed")]
+            if clips:
+                self.store.update(self.run_id, stage="final-transcript", progress=0,
+                                  message="Matching Finnish captions to the clip audio.")
+                for clip, body in shorts_alignment.refine(
+                    self.settings, source, clips, self.folder / "caption-alignment", self.check
+                ):
+                    self.store.save_clip(clip["id"], self.run_id, clip["revision"], body)
+            return
         if not self.config.get("final_transcription", False):
             return
         clips = [

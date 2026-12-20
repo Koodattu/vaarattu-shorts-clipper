@@ -181,6 +181,77 @@ def test_two_pass_selection_is_blind_precise_and_reports_progress(tmp_path, outc
     assert json.loads((tmp_path / "discovery-plan.json").read_text())["discovery_requests"] == 1
 
 
+def test_luna_rechecks_empty_core_without_displacing_a_primary_clip(tmp_path):
+    class Replay(Evaluator):
+        def report(self, message):
+            pass
+
+        def call(self, system, prompt, schema, key, **kwargs):
+            if key.startswith("discovery-"):
+                first = [candidate()] if key.startswith("discovery-0-") else []
+                return Proposals(feedback="Initial scan", candidates=first)
+            if schema is Proposals:
+                assert "w270 " in prompt and "w800 " in prompt
+                assert prompt.index("w350 ") < prompt.index("--- CORE ---") < prompt.index("w360 ")
+                assert prompt.index("w710 ") < prompt.index("--- AFTER ---") < prompt.index("w720 ")
+                return Proposals(
+                    feedback="Second scan",
+                    candidates=[
+                        candidate(start_word_id="w270", idea_word_id="w280", end_word_id="w290"),
+                        candidate(start_word_id="w351", idea_word_id="w360", end_word_id="w370"),
+                        candidate(start_word_id="w350", idea_word_id="w360", end_word_id="w370"),
+                        candidate(start_word_id="w410", idea_word_id="w420", end_word_id="w430"),
+                    ],
+                )
+            final = (
+                candidate()
+                if "Proposed start=w0," in prompt
+                else candidate(start_word_id="w350", idea_word_id="w360", end_word_id="w379")
+            )
+            kwargs["validate"](final)
+            return final
+
+    result = discover(
+        {"words": speech(810), "duration_us": 810000000},
+        Replay("openai", None, "test", tmp_path, 1, lambda: None),
+        lambda _: None,
+        regions=[{"start_us": 0, "end_us": 360000000}, {"start_us": 360000000, "end_us": 720000000}],
+    )
+    assert [(v["start_us"], v["end_us"], v["discovery_sources"]) for v in result["verified"]] == [
+        (0, 29900000, ["transcript"]),
+        (350000000, 379900000, ["second_look"]),
+    ]
+
+
+def test_second_look_spreads_work_and_skips_occupied_or_unreadable_sections():
+    from vaarattu_shorts.discover import second_look_windows
+
+    planned = [(i * 360000000, (i + 1) * 360000000, [i]) for i in range(20)]
+    empty = {(a, b) for a, b, _ in planned[1:]}
+    picked = list(second_look_windows(planned, empty, [360000001, 720000001]))
+    assert len(picked) == 8
+    indices = [context[0] for _, _, context in picked]
+    assert len(set(indices)) == 8 and min(indices) >= 3 and max(indices) >= 18
+    assert list(second_look_windows(planned, set(), [])) == []
+
+
+@pytest.mark.parametrize("model,effort", [("gpt-6.3-astra", "low"), ("gpt-6-luna", "medium")])
+def test_empty_sections_do_not_add_calls_for_other_models_or_efforts(tmp_path, model, effort):
+    class Empty(Evaluator):
+        def report(self, message):
+            pass
+
+        def call(self, system, prompt, schema, key, **kwargs):
+            assert key.startswith("discovery-")
+            return Proposals(feedback="Empty", candidates=[])
+
+    evaluator = Empty(
+        "openai", None, "test", tmp_path, 1, lambda: None, model=model, discovery_reasoning=effort
+    )
+    result = discover({"words": speech(360), "duration_us": 360000000}, evaluator, lambda _: None)
+    assert result["coverage"] == [[0, 360000000]] and not result["proposals"]
+
+
 def test_semantic_repair_cache_identity_and_native_schema(settings, store, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "test-secret")
     run = store.admit({"budget_usd": 1}, "semantic")

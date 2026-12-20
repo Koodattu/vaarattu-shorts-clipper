@@ -16,6 +16,16 @@ Saving reuses caption corrections, layout and encoding, recomputes pause trimmin
 
 The review queue now supports **Needs more context**, with before/after directions and an optional note. The LLM can extend the existing moment into a new revision or keep the original with an explanation. See [context repair](context-repair.md) for queue behavior, model inputs and retry semantics.
 
+## Optional Astra editing for new Shorts
+
+Select OpenAI API and enable **Send shortlisted audio to GPT-Transcribe and edit with Astra**. Turbo still scans the whole recording locally. The first option sends only finalist audio to GPT-Transcribe. Astra gets numbered words, times, a second transcript and a little surrounding text. Enable **Also send the same audio to Astra to check speech and cuts** for full transcript replacement and local alignment. Video stays on this machine.
+
+Each proposed clip has a default start and end. The editor sees at most 24 words within eight seconds on each side. Up to six seconds of that context per side can be included in the edit, bounded by neighboring candidates, pauses, phrase boundaries and a 90-second total. The rest is read-only text. Both transcript passes use the same editable interval. The editor can reject a clip, restore a missing setup or ending, trim the edges, or remove up to two unrelated passages. Source-word and timing checks protect the central moment and the minimum three-second duration.
+
+With audio enabled, Astra returns the actual speech for each retained section. The local Turbo worker matches that text to the source recording. This is separate from the original full-stream transcript. Removed words stay available for undo. Uncertain timing, missing sections or unsafe joins keep the existing timed captions with a warning. Automatic pause shortening requires both a transcript gap and quiet audio, so a laugh between words can survive. Game sound may also keep a pause. The text-only editor keeps the original word clock and limited corrections.
+
+The same Astra request can draft a Finnish title and post caption based on the retained speech. The posting draft is tied to the first render. It becomes available for an unchanged clip marked **Ready for posting**. Manual posting copy takes precedence. After a new revision, use the usual posting-copy controls. Generating a draft does not publish or schedule anything.
+
 ## Optional final transcription (8 September 2026)
 
 New runs can enable **Refine selected clip captions with large-v3** after explicitly preparing that model (see [setup](setup.md)). It defaults off, and older saved runs keep their existing behavior. The option is disabled in the form until the pinned model is prepared; admission snapshots its manifest and never downloads weights.

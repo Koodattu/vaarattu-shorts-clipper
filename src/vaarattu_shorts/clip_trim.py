@@ -79,7 +79,7 @@ def apply(body, available, start, end, *, snap_to_words=True):
                "speech_cuts": [c for c in body.get("speech_cuts", []) if c["end_us"] > start and c["start_us"] < end]}
     captions = body.get("caption_transcript")
     if captions and (start < captions["start_us"] or end > captions["end_us"]):
-        revised["caption_transcript"] = {**captions, "profile": "large-v3 + turbo",
+        revised["caption_transcript"] = {**captions, "profile": captions["profile"].removesuffix(" + turbo") + " + turbo",
                                          "start_us": available["min_us"], "end_us": available["max_us"],
                                          "words": available["words"]}
     try:
@@ -88,7 +88,7 @@ def apply(body, available, start, end, *, snap_to_words=True):
         raise ValueError("This edge crosses an existing speech cut or its neighboring words. "
                          "Move it past the shaded cut, or keep the speech on both sides.") from exc
     plan = pacing.plan(start, end, words, body.get("transcript_timing_issues", []),
-                       enabled=body.get("trim_silence", False), speech_cuts=cuts)
+                       enabled=body.get("trim_silence", False), speech_cuts=cuts, quiet=body.get("quiet_intervals"))
     if not pacing.retime(words, plan):
         raise ValueError("Keep some speech outside the existing cuts.")
     revised.update(status="pending", folder=None, flags=[], reviewed=True, caption_check=None, tighten_check=None,

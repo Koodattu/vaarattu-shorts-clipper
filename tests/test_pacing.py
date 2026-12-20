@@ -116,3 +116,11 @@ def test_nvenc_paced_render_checks_edited_duration_and_preserves_source_words(se
     captions = json.loads((folder / "captions.words.json").read_text("utf-8"))
     assert captions[1]["start_us"] == 2600000
     assert json.loads((folder / "captions.source.words.json").read_text("utf-8")) == body["words"]
+
+
+def test_audio_gaps_keep_the_laugh_between_two_silences():
+    words = [Word(id="a", text="Joo", start_us=0, end_us=1000000),
+             Word(id="b", text="Ei", start_us=10000000, end_us=11000000)]
+    plan = pacing.plan(0, 11000000, words, quiet=[[800000, 4000000], [6000000, 10100000]])
+    assert plan["removed"] == [[1300000, 3700000], [6300000, 9700000]]
+    assert pacing.plan(0, 11000000, words, quiet=[])["removed"] == []

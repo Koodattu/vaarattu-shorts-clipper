@@ -121,6 +121,7 @@ def propose(body, transcript, evaluator):
     }
     # A changed excerpt needs its own final transcription when the run enables it.
     revised.pop("caption_transcript", None)
+    revised.pop("quiet_intervals", None)
     revised.pop("caption_warning", None)
     revised.pop("caption_error", None)
     revised.pop("audit_caption_warning", None)

@@ -53,6 +53,7 @@ def decision(**kwargs):
         clip=1,
         keep=True,
         reason="Selkeä esimerkki",
+        post=None,
         first=None,
         last=None,
         remove=[],

@@ -392,7 +392,7 @@ async function detail(){
   if(decisions.length||feedback.length){
     const audit=text("details","","disclosure");audit.append(text("summary","Selection feedback and decisions"));
     const stamp=us=>{const n=Math.floor(us/1e6);return `${Math.floor(n/3600)}:${String(Math.floor(n/60)%60).padStart(2,"0")}:${String(n%60).padStart(2,"0")}`;};
-    for(const item of feedback)audit.append(text("p",`${stamp(item.start_us)}–${stamp(item.end_us)} · ${item.source==="chat_peak"?"Chat peak":"Transcript"} · ${item.candidates} suggestions — ${item.feedback}`));
+    for(const item of feedback)audit.append(text("p",`${stamp(item.start_us)}–${stamp(item.end_us)} · ${item.source==="chat_peak"?"Chat peak":item.source==="second_look"?"Second look":"Transcript"} · ${item.candidates} suggestions — ${item.feedback}`));
     if(!feedback.length)audit.append(text("p","This older scan did not save section feedback. Rechecking exclusions does not rescan empty sections.","muted"));
     for(const item of decisions){
       const c=item.candidate;audit.append(text("h4",`${stamp(item.start_us)} · ${c.title_fi} · ${(item.review_selected??item.eligible)?"Selected":"Not selected"}${item.review_rank?` · Priority ${item.review_rank}`:""}`));

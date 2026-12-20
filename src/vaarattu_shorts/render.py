@@ -7,7 +7,7 @@ import wave
 
 import numpy as np
 
-from . import pacing, tighten
+from . import pacing, publishing_copy, tighten
 from .contracts import MIN_CLIP_US, Layout, clip_duration_limit
 from .processes import run_tool
 from .storage import atomic_json, digest
@@ -316,6 +316,7 @@ def render_clip(settings, section, mapping, body, layout, words, folder, check):
         body.get("transcript_timing_issues", []),
         enabled=body.get("trim_silence", False),
         speech_cuts=tighten.intervals(body),
+        quiet=body.get("quiet_intervals"),
     )
     output_words = pacing.retime(selected_words, edit_plan)
     duration = edit_plan["output_duration_us"] / 1e6
@@ -465,6 +466,14 @@ def render_clip(settings, section, mapping, body, layout, words, folder, check):
         "status": "ready",
         "video_sha256": digest(output),
     }
+    if body.get("editor_post") and "identity" not in body["editor_post"]:
+        # Bind the draft once. Later cuts, corrected words and re-renders must not
+        # silently reuse the original posting text.
+        metadata["editor_post"] = {
+            **body["editor_post"], "id": "astra-" + metadata["video_sha256"],
+            "identity": publishing_copy.identity({"revision": 1, "body": metadata}),
+            "generated": True, "note": "", "version": publishing_copy.VERSION,
+        }
     atomic_json(folder / "metadata.json", metadata)
     return metadata
 

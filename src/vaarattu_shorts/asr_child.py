@@ -41,8 +41,14 @@ def main():
         output = Path(chunk["output"])
         if (
             output.exists()
-            and json.loads(output.read_text("utf-8")).get("fingerprint") == request["fingerprint"]
+            and json.loads(output.read_text("utf-8")).get("fingerprint") == (chunk["fingerprint"] if "alignment" in chunk else request["fingerprint"])
         ):
+            continue
+        if "alignment" in chunk:
+            from .shorts_alignment import align_clip
+
+            result = align_clip(model, chunk["audio"], chunk["alignment"])
+            atomic_json(output, {**result, "fingerprint": chunk["fingerprint"]})
             continue
         started = time.perf_counter()
         segments, info = transcriber.transcribe(

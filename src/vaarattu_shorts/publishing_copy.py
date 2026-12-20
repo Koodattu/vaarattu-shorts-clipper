@@ -56,7 +56,14 @@ def get(store, clip):
     with store.connect() as db:
         row = db.execute("SELECT body FROM clip_publishing_copy WHERE clip_id=?", (clip["id"],)).fetchone()
     saved = json.loads(row["body"]) if row else None
-    return saved if saved and saved["identity"] == identity(clip) else None
+    if saved:
+        return saved if saved["identity"] == identity(clip) else None
+    body = clip["body"]
+    draft = body.get("editor_post")
+    if (draft and clip["review_status"] == "ready_to_post" and body["status"] == "ready"
+            and draft.get("identity") == identity(clip) and body["title"] == draft["title"]):
+        return draft
+    return None
 
 
 def save(store, clip, copy, *, note="", generated=False, expected_id=None):

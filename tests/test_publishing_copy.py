@@ -13,6 +13,20 @@ def sample():
     return publishing_copy.GeneratedCopy(title="Vanha hiiri ei kuole", caption="Uusi tuntee takuuaikansa.")
 
 
+def test_astra_draft_is_reused_only_for_the_approved_render_and_yields_to_manual_copy(settings, store, completed):
+    clip = store.clip("early")
+    body = clip["body"]
+    body["editor_post"] = dict(id="astra-test", title=body["title"], caption="Siinäpä se.",
+                               identity=publishing_copy.identity(clip), generated=True, note="")
+    store.save_clip(clip["id"], clip["run_id"], clip["revision"], body)
+    assert publishing_copy.get(store, {**clip, "review_status": "not_approved"}) is None
+    assert publishing_copy.generate(settings, store, clip)["caption"] == "Siinäpä se."
+    assert publishing_copy.get(store, {**clip, "revision": clip["revision"] + 1}) is None
+    assert publishing_copy.get(store, {**clip, "body": {**body, "video_sha256": "different"}}) is None
+    manual = publishing_copy.save(store, clip, sample().model_dump(), expected_id="astra-test")
+    assert publishing_copy.get(store, clip) == manual
+
+
 def test_prompt_uses_only_final_retained_speech_and_guidance():
     body = {"start_us": 10, "end_us": 90,
             "words": [{"id": str(i), "text": text, "start_us": i * 10, "end_us": i * 10 + 5}

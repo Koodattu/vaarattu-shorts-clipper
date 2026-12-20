@@ -119,6 +119,7 @@ def _resolve_ranges(body, cuts):
                 body.get("transcript_timing_issues", []),
                 enabled=body.get("trim_silence", False),
                 speech_cuts=[[c["start_us"], c["end_us"]] for c in all_cuts],
+                quiet=body.get("quiet_intervals"),
             )
         except ValueError as exc:
             raise ModelAnchorError(str(exc)) from exc

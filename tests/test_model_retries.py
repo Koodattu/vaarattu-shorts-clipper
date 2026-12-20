@@ -127,6 +127,28 @@ def test_service_retry_does_not_consume_json_repair(settings, store, waits):
     assert [r["attempt"] for r in store.usage(run)["requests"]] == [1, 1, 2, 2]
 
 
+def test_luna_high_reserves_room_for_reasoning_and_structured_output(settings, store, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    run = store.admit({}, "luna-high")
+    sent = []
+
+    def handle(request):
+        sent.append((json.loads(request.content), store.get(run)["reserved"]))
+        return success()
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        evaluator = Evaluator("openai", store, run, settings.work, 1, lambda: None, client)
+        evaluator.call("rules", "speech", Proposals, "scan", reasoning_effort="high")
+
+    [(body, reserved)] = sent
+    assert body["model"] == "gpt-6-luna"
+    assert body["max_output_tokens"] == 12288
+    size = evaluator.request_size("rules", "speech", Proposals)
+    input_rate, output_rate = llm.rates("openai", model=body["model"])
+    assert reserved == pytest.approx((size * input_rate + 12288 * output_rate) / 1e6)
+    assert store.get(run)["spent"] == pytest.approx((100 * input_rate + 10 * output_rate) / 1e6)
+
+
 def test_retry_respects_spend_cap(settings, store, waits, monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "fixture")
     run = store.admit({}, "budget")

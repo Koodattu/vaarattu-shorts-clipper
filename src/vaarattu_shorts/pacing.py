@@ -5,7 +5,7 @@ from __future__ import annotations
 from .contracts import MIN_CLIP_US
 
 
-def plan(start, end, words, timing_issues=(), *, enabled=True, speech_cuts=()):
+def plan(start, end, words, timing_issues=(), *, enabled=True, speech_cuts=(), quiet=None):
     # Merge occupied word spans, including nested ASR overlaps, before finding gaps.
     occupied = []
     for word in sorted(words, key=lambda w: w.start_us):
@@ -25,8 +25,12 @@ def plan(start, end, words, timing_issues=(), *, enabled=True, speech_cuts=()):
             or any(i["start_us"] < gap_end and i["end_us"] > gap_start for i in timing_issues)
         ):
             continue
-        # Keep 300 ms of breathing room before and after every transcript gap.
-        removed.append([gap_start + 300000, gap_end - 300000])
+        # A transcript gap can contain a laugh, a gasp or a teammate. When measured
+        # audio is available, shorten only its quiet portions, keeping both margins.
+        for a, b in (quiet if quiet is not None else [(gap_start, gap_end)]):
+            first, last = max(a, gap_start), min(b, gap_end)
+            if last - first >= 1500000:
+                removed.append([first + 300000, last - 300000])
     silence_removed = list(removed)
     for a, b in speech_cuts:
         if not start < a < b < end or any(w.start_us < a < w.end_us or w.start_us < b < w.end_us for w in words):
@@ -56,6 +60,7 @@ def plan(start, end, words, timing_issues=(), *, enabled=True, speech_cuts=()):
     return {
         "version": 2,
         "method": "transcript_gaps",
+        **({"quiet_intervals": quiet} if quiet is not None else {}),
         "minimum_gap_us": 1500000,
         "margin_us": 300000,
         "retained": spans,
