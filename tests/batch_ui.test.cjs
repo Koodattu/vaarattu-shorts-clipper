@@ -38,11 +38,108 @@ async function setup({post,search}={}){
   vm.runInContext(fs.readFileSync(path.join(directory,"app.js"),"utf8"),context);
   await new Promise(setImmediate);
   vm.runInContext(fs.readFileSync(path.join(directory,"batch.js"),"utf8"),context);
-  function select(index){const card=nodes.get("channel-videos").children.find(row=>row.querySelector()?.["aria-label"]===`Select Recording ${index} for batch shorts`);const checkbox=card.querySelector();checkbox.checked=true;checkbox.onchange();}
+  function select(index){const card=nodes.get("channel-videos").children.find(row=>row.querySelector()?.["aria-label"]===`Select Recording ${index} for shorts or highlights`);const checkbox=card.querySelector();checkbox.checked=true;checkbox.onchange();}
   function chat(index,id,offset,confirmed){nodes.get("batch-chat-video").value=String(index);nodes.get("batch-chat-video").onchange();nodes.get("stream-id").value=id;nodes.get("stream-offset").value=offset;nodes.get("alignment").checked=confirmed;}
   const submit=()=>nodes.get("run-form").onsubmit({preventDefault(){}});
   return {nodes,context,videos,requests,select,chat,submit};
 }
+test("prepared replacement uses both layouts, confirms deletion and can be cancelled",async()=>{
+  const {nodes,videos,context,requests,submit}=await setup();
+  const prepared=videos.slice(0,2).map((v,i)=>{
+    const run="old-"+i;
+    v.processed=true;v.completed_run_id=run;
+    v.previous={runs:[run],total:2,approved:1,ready:1,excluded:2,protected:i,deletable:2-i,
+      can_reuse:i===0,layout_id:(i?"b":"a").repeat(32),history_token:"token"+i};
+    return {url:v.url,run};
+  });
+  context.prepared=prepared;
+  vm.runInContext('savedLayouts.push({id:"b".repeat(32),body:{name:"Other"}});library.prepared_batch=prepared;paintLibrarySelection()',context);
+  assert.equal(nodes.get("prepared-batch").hidden,false);
+  nodes.get("open-prepared").onclick();
+  assert.equal(nodes.get("replace-previous").checked,true);
+  assert.equal(nodes.get("rediscover-option").disabled,true);
+  assert.equal(nodes.get("reuse-layout").checked,true);
+  let warning;
+  context.window={confirm:msg=>{warning=msg;return false;}};
+  await submit();
+  assert.match(warning,/3 unscheduled clips/);
+  assert.equal(requests.length,0);
+  context.window.confirm=()=>true;
+  context.window.location={hash:"#results"};
+  await submit();
+  assert.deepEqual(requests.map(r=>[r.body.layout_id,r.body.reprocess_mode,r.body.replace_previous,r.body.history_token]),
+    [["a".repeat(32),"fresh",true,"token0"],["b".repeat(32),"fresh",true,"token1"]]);
+});
+
+test("select all includes filtered rows beyond the visible page and skips matched copies",async()=>{
+  const {nodes,videos,requests,submit,context}=await setup();
+  for(const video of videos)video.previous={runs:["old"],total:1,all_rejected:true,can_reuse:true,excluded:1};
+  videos[1].matched_sources=[{url:videos[0].url}];
+  videos[2].previous.all_rejected=false;
+  videos[2].previous.ready=1;videos[2].previous.approved=1;
+  nodes.get("video-filter").value="ready";nodes.get("video-filter").oninput();
+  assert.equal(nodes.get("channel-videos").children.length,1);
+  nodes.get("video-filter").value="rejected";nodes.get("video-filter").oninput();
+  nodes.get("select-filtered").onclick();
+  assert.equal(nodes.get("library-selected-count").textContent,"11 videos selected");
+  nodes.get("batch-create").onclick();
+  nodes.get("reprocess-mode").value="rediscover";nodes.get("reprocess-mode").onchange();
+  assert.equal(nodes.get("replace-previous").checked,false);
+  context.window={location:{hash:"#results"}};
+  await submit();
+  assert.equal(requests.length,11);
+  assert.equal(requests[10].body.video,videos[13].url);
+  assert.ok(requests.every(r=>r.body.reprocess_mode==="rediscover"&&!r.body.replace_previous));
+});
+
+test("cross-platform history can be filtered and repeat runs need an explicit choice",async()=>{
+  const {nodes,videos,context,submit,requests}=await setup();
+  const [a,b]=videos;
+  a.id="abcdefghijk";a.url="https://www.youtube.com/watch?v=abcdefghijk";
+  for(const [video,other] of [[a,b],[b,a]]){
+    video.processed=true;video.completed_run_id=video.id;
+    video.matched_sources=[{url:other.url,title:other.title,processed:true,run_id:other.id}];
+  }
+  nodes.get("video-filter").value="both";nodes.get("video-filter").oninput();
+  assert.equal(nodes.get("channel-videos").children.length,2);
+  b.processed_via_match=true;b.completed_run_id=a.id;
+  nodes.get("video-filter").oninput();
+  assert.equal(nodes.get("video-count").textContent,"0 saved videos");
+  nodes.get("clear-library-filters").onclick();
+  nodes.get("video").value="https://youtu.be/abcdefghijk?t=42";
+  let warnings=0;
+  context.URL=URL;context.window={confirm:()=>{warnings++;return false;}};
+  await submit();
+  assert.equal(warnings,1);assert.equal(requests.length,0);
+});
+
+test("a Highlights collection respects selection order and warns before importing both copies",async()=>{
+  const {nodes,videos,select,context,requests}=await setup();
+  const loaded=[];
+  context.openHighlights=urls=>loaded.push(urls);
+  videos[1].matched_sources=[{url:videos[0].url}];
+  select(1);select(0);
+  context.window={confirm:()=>false};
+  nodes.get("batch-highlights").onclick();
+  assert.deepEqual(loaded,[]);
+  context.window.confirm=()=>true;
+  nodes.get("batch-highlights").onclick();
+  assert.deepEqual(loaded,[videos[1].url+"\n"+videos[0].url]);
+  assert.equal(requests.length,0);
+});
+
+test("matching Twitch and YouTube sources in one batch can be cancelled before either queues",async()=>{
+  const {nodes,videos,select,submit,context,requests}=await setup();
+  videos[1].matched_sources=[{url:videos[0].url}];
+  select(0);select(1);nodes.get("batch-create").onclick();
+  let warning;
+  context.window={confirm:message=>{warning=message;return false;}};
+  await submit();
+  assert.match(warning,/both Twitch and YouTube/);
+  assert.equal(requests.length,0);
+  assert.equal(nodes.get("run-button").disabled,false);
+});
+
 test("selection survives filtering/loading; one settings set queues independent video mappings",async()=>{
   const {nodes,context,videos,requests,select,chat,submit}=await setup();
   assert.equal(nodes.get("channel-videos").children[3].querySelector().disabled,true);

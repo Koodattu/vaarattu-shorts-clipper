@@ -16,6 +16,7 @@ from .llm import ASTRA, Evaluator, ModelAnchorError, ModelOutputError, check_pro
 from .models import model_path
 from .processes import Interrupted, ToolError
 from .storage import atomic_json, digest
+from . import reprocess
 
 
 def preflight(settings, request: RunRequest):
@@ -119,7 +120,11 @@ class Pipeline:
         )
         twitch_catalog.remember_source(self.settings, self.store, metadata)
 
+        prior = self.config.get("prior_shorts", {})
+
         def audio_stage():
+            if prior.get("reuse"):
+                return reprocess.copy_stage(self.settings, prior["reuse"], self.folder, "audio")
             source = recordings.acquire(self.settings, self.config["video"], self.folder / "audio", self.check)
             probe = youtube.probe(self.settings, source, self.folder / "audio", self.check)
             duration = float(probe["format"]["duration"])
@@ -133,6 +138,8 @@ class Pipeline:
         source = Path(audio["path"])
 
         def transcript_stage():
+            if prior.get("reuse"):
+                return reprocess.copy_stage(self.settings, prior["reuse"], self.folder, "transcript")
             result = transcribe.transcribe(
                 self.settings,
                 source,
@@ -145,6 +152,8 @@ class Pipeline:
             return result, [self.folder / "asr" / "transcript.json"]
 
         transcript = self.stage("transcript", transcript_stage)
+        if prior.get("ranges"):
+            transcript = {**transcript, "previous_moments": prior["ranges"]}
 
         def selection_stage():
             folder = self.folder / "inference" / self.chain[:16]
@@ -245,7 +254,12 @@ class Pipeline:
         if selection.get("review_policy") == "ranked-v1":
             candidates.sort(key=lambda item: (not item.get("review_selected", False), item.get("review_rank") or float("inf")))
         chosen = []
+        excluded = self.config.get("prior_shorts", {}).get("ranges", ())
         for item in candidates:
+            a, b = item.get("editor_window", (item["start_us"], item["end_us"]))
+            if reprocess.overlaps(excluded, a, b):
+                item["review_selected"] = False
+                continue
             if (
                 not legacy_selection
                 and not review_first
@@ -302,7 +316,8 @@ class Pipeline:
             previous = max((w.end_us for w in words if w.end_us <= a), default=0)
             following = min((w.start_us for w in words if w.start_us >= b), default=transcript["duration_us"])
             start, end = max(previous, a - 200000), min(following, b + 300000)
-            if end - start > (90000000 if legacy_selection or review_first else 60000000):
+            if (end - start > (90000000 if legacy_selection or review_first else 60000000)
+                    or reprocess.overlaps(excluded, start, end)):
                 start, end = a, b
             body = {
                 "start_us": start,
@@ -702,8 +717,7 @@ class Pipeline:
             "held": sum(c["body"]["status"] == "held" for c in clips),
         }
         atomic_json(self.settings.ready / "runs" / f"{self.run_id}.json", result)
-        self.store.update(
-            self.run_id,
+        completion = dict(
             state="completed",
             stage="complete",
             progress=1,
@@ -722,6 +736,10 @@ class Pipeline:
                 else ""
             ),
         )
+        if self.config.get("prior_shorts", {}).get("replace") and selection is not None:
+            reprocess.complete(self.settings, self.store, self.run_id, completion)
+        else:
+            self.store.update(self.run_id, **completion)
         return result
 
     def saved_selection_inputs(self):
@@ -779,7 +797,8 @@ class Pipeline:
                     verification_reasoning=self.config.get("verification_reasoning", "low"),
                 )
                 selected = discover.discover(
-                    transcript, evaluator, self.progress, previous.get("chat"), seed=seed
+                    {**transcript, "previous_moments": self.config.get("prior_shorts", {}).get("ranges", [])},
+                    evaluator, self.progress, previous.get("chat"), seed=seed
                 )
             selected["chat"] = previous.get("chat", {"status": "unavailable"})
             selected["recovery_version"] = discover.VERSION

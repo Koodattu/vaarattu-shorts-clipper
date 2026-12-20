@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 
 from . import stream_data
+from .reprocess import overlaps
 from .contracts import MAX_CLIP_US, MIN_CLIP_US, Candidate, Proposals, Word
 from .llm import ModelAnchorError, ModelOutputError
 from .storage import atomic_json
@@ -11,7 +12,7 @@ from .transcribe import caption_language
 
 VERSION = "conversation-v15"
 VERIFICATION_LIMIT = 20
-EDITORIAL_EXCLUSIONS = {"insufficient_editorial_value", "duplicate_moment", "outside_verification_budget"}
+EDITORIAL_EXCLUSIONS = {"insufficient_editorial_value", "duplicate_moment", "outside_verification_budget", "previous_moment"}
 CORE_US = 360000000
 CONTEXT_US = 90000000
 
@@ -181,6 +182,14 @@ def lines(words, detail=None):
     return "\n".join(rows)
 
 
+def exclusion_prompt(ranges, start, end):
+    blocked = [f"{a/1e6:.2f}–{b/1e6:.2f}" for a, b in ranges if a < end and start < b]
+    if not blocked:
+        return ""
+    return ("Previous clips already used the following source seconds. Skip those moments and "
+            "their alternate cuts. Look elsewhere for new stories and reactions: " + ", ".join(blocked) + ".\n")
+
+
 def discovery_prompt(context, start, end):
     return (
         f"Find distinct worthwhile spoken moments whose idea starts in [{start / 1e6},{end / 1e6}) seconds.\n"
@@ -234,7 +243,7 @@ def resolve(candidate: Candidate, words: list[Word]):
     return words[a].start_us, words[b].end_us
 
 
-def windows(words, duration, evaluator, regions=None, lead=""):
+def windows(words, duration, evaluator, regions=None, lead="", excluded=()):
     groups = passages(words)
     pending = (
         [(r["start_us"], r["end_us"]) for r in regions]
@@ -255,7 +264,7 @@ def windows(words, duration, evaluator, regions=None, lead=""):
             if g[-1].end_us > start - CONTEXT_US and g[0].start_us < end + CONTEXT_US
             for w in g
         ]
-        prompt = lead + discovery_prompt(context, start, end)
+        prompt = lead + exclusion_prompt(excluded, start, end) + discovery_prompt(context, start, end)
         if evaluator.request_size(DISCOVERY_SYSTEM, prompt, Proposals) > evaluator.discovery_budget:
             if len(owned) < 2:
                 raise ContextBudgetError(
@@ -327,7 +336,10 @@ def discover(transcript, evaluator, progress, enrichment=None, seed=None, region
             proposals.append(candidate)
             sources.setdefault(identity(candidate), set()).add(source)
 
-    planned = [] if seed is not None else list(windows(words, transcript["duration_us"], evaluator, regions))
+    excluded = transcript.get("previous_moments", ())
+    planned = [] if seed is not None else list(
+        windows(words, transcript["duration_us"], evaluator, regions, excluded=excluded)
+    )
     total = sum(bool(context) for _, _, context in planned)
     atomic_json(
         evaluator.folder / "discovery-plan.json",
@@ -347,7 +359,7 @@ def discover(transcript, evaluator, progress, enrichment=None, seed=None, region
         step = f"discovery-{start}-{end}"
         if context:
             evaluator.report(f"Scanning speech: {completed + 1} of {total} sections.")
-            prompt = discovery_prompt(context, start, end)
+            prompt = exclusion_prompt(excluded, start, end) + discovery_prompt(context, start, end)
 
             try:
                 result = evaluator.call(
@@ -423,7 +435,7 @@ def discover(transcript, evaluator, progress, enrichment=None, seed=None, region
             )
             try:
                 peak_windows = list(
-                    windows(words, transcript["duration_us"], evaluator, [region], region_lead)
+                    windows(words, transcript["duration_us"], evaluator, [region], region_lead, excluded)
                 )
             except ContextBudgetError:
                 record_issue(
@@ -442,7 +454,7 @@ def discover(transcript, evaluator, progress, enrichment=None, seed=None, region
                 try:
                     result = evaluator.call(
                         DISCOVERY_SYSTEM,
-                        region_lead + discovery_prompt(context, start, end),
+                        region_lead + exclusion_prompt(excluded, start, end) + discovery_prompt(context, start, end),
                         Proposals,
                         step,
                         reasoning_effort=evaluator.discovery_reasoning,
@@ -489,6 +501,9 @@ def discover(transcript, evaluator, progress, enrichment=None, seed=None, region
 
     for candidate in proposals:
         a, b = resolve(candidate, words)
+        if overlaps(excluded, a, b):
+            record_issue("shortlist", "previous_moment", candidate, [a, b])
+            continue
         # Coarse passage boundaries can add up to 15 seconds at either end; refine these in verification.
         if not 0 < b - a <= 90000000:
             record_issue("shortlist", "proposal_too_long", candidate)
@@ -538,7 +553,7 @@ def discover(transcript, evaluator, progress, enrichment=None, seed=None, region
             try:
                 result = evaluator.call(
                     SECOND_LOOK_SYSTEM,
-                    second_look_prompt(context, start, end),
+                    exclusion_prompt(excluded, start, end) + second_look_prompt(context, start, end),
                     Proposals,
                     step,
                     reasoning_effort=evaluator.discovery_reasoning,
@@ -564,7 +579,9 @@ def discover(transcript, evaluator, progress, enrichment=None, seed=None, region
             proposals.append(candidate)
             sources.setdefault(identity(candidate), set()).add("second_look")
             a, b = resolve(candidate, words)
-            if not priority(candidate)[0]:
+            if overlaps(excluded, a, b):
+                record_issue("shortlist", "previous_moment", candidate, [a, b])
+            elif not priority(candidate)[0]:
                 record_issue("shortlist", "insufficient_editorial_value", candidate, [a, b])
             elif duplicate_of(candidate, a, b):
                 record_issue("shortlist", "duplicate_moment", candidate, [a, b])
@@ -661,6 +678,9 @@ def discover(transcript, evaluator, progress, enrichment=None, seed=None, region
             if final.outcome != "needs_context":
                 break
         a, b = resolve(final, words)
+        if overlaps(excluded, a, b):
+            record_issue("verify", "previous_moment", final, [a, b])
+            continue
         review_notes = [
             message
             for passed, message in (

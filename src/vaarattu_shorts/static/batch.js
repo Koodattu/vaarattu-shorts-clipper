@@ -9,7 +9,47 @@ function toggleLibraryVideo(video,selected){
   else selectedLibraryVideos.delete(video.url);
   paintLibrarySelection();
 }
+function savedBatch(){
+  const prepared=library?.prepared_batch||[];
+  const result=[];
+  for(const entry of prepared){
+    const row=library.videos.find(v=>v.url===entry.url);
+    if(row?.available&&(row.run_id||row.completed_run_id)===entry.run)result.push(row);
+  }
+  return result;
+}
+function selectRecordings(videos){
+  for(const video of videos){
+    if(!video.available||selectedLibraryVideos.has(video.url))continue;
+    const matches=video.matched_sources||[];
+    if(matches.some(other=>selectedLibraryVideos.has(other.url)))continue;
+    selectedLibraryVideos.set(video.url,video);
+  }
+  paintLibrarySelection();
+}
+$("select-filtered").onclick=()=>{
+  // Prefer the processed source so bulk rediscovery can use its own transcript.
+  const matches=filteredLibraryVideos();
+  matches.sort((a,b)=>Number(Boolean(b.previous?.can_reuse))-Number(Boolean(a.previous?.can_reuse)));
+  selectRecordings(matches);
+};
+$("open-prepared").onclick=()=>{
+  const videos=savedBatch();
+  if(!videos.length||batchJobs)return;
+  selectedLibraryVideos.clear();
+  selectRecordings(videos);
+  $("batch-create").onclick();
+  $("reprocess-mode").value="fresh";
+  $("replace-previous").checked=true;
+  $("reuse-layout").checked=!$("reuse-layout-field").hidden;
+  paintReprocessing();
+  paintBatchSources();
+};
 function paintLibrarySelection(){
+  const prepared=savedBatch();
+  $("prepared-batch").hidden=!prepared.length||Boolean(batchJobs);
+  $("prepared-title").textContent=`Prepared for full reprocessing · ${prepared.length} ${prepared.length===1?"recording":"recordings"}`;
+  $("select-filtered").disabled=Boolean(batchJobs)||!filteredLibraryVideos().some(v=>v.available);
   for(const video of library?.videos||[]){
     if(selectedLibraryVideos.has(video.url)){
       if(video.available)selectedLibraryVideos.set(video.url,video);
@@ -26,8 +66,14 @@ function paintLibrarySelection(){
   $("clear-video-selection").disabled=Boolean(batchJobs);
   $("batch-create").textContent=batchJobs?"Continue queueing batch":`Create shorts (${count})`;
   $("batch-create").disabled=!count&&!batchJobs;
+  $("batch-highlights").disabled=!count||Boolean(batchJobs);
 }
 $("clear-video-selection").onclick=()=>{selectedLibraryVideos.clear();paintLibrarySelection();};
+$("batch-highlights").onclick=()=>{
+  const videos=[...selectedLibraryVideos.values()];
+  if(includesMatchingRecordings(videos)&&!window.confirm("You selected both Twitch and YouTube copies of a recording. Load both into Highlights?"))return;
+  return openHighlights(videos.map(v=>v.url).join("\n"));
+};
 $("batch-create").onclick=()=>{
   if(batchJobs){goView("process");return;}
   saveBatchChat();
@@ -42,12 +88,12 @@ function setBatchMode(enabled){
   $("batch-sources").hidden=!enabled;$("batch-chat-controls").hidden=!enabled;
   $("single-source").hidden=enabled;$("video").disabled=enabled;
   $("batch-progress").hidden=!enabled;$("batch-progress").textContent="";
-  $("run-button").textContent=enabled?`Queue ${batchVideos.length} videos`:"Run video →";
+  $("run-button").textContent=enabled?`Queue ${batchVideos.length} videos`:"Create shorts";
   $("process-heading").textContent=enabled?"Create shorts from selected videos":"New run";
   $("process-description").textContent=enabled?"Choose processing settings once for all selected recordings.":"Turn one recording into a collection of moments.";
   $("run-submit-note").textContent=enabled?"Creates one run per video. API spending limits apply separately to each run.":"Starts processing this recording.";
   $("chat-description").textContent=enabled?"Choose a recording, find its stream, then confirm its timing to include chat peaks. Recordings without a confirmed match still use the full transcript.":"Also review speech around chat spikes. Selecting a library video automatically looks for its stream. Confirm the timing to enable chat peaks. The full transcript is always scanned.";
-  $("chat-settings").open=false;
+  $("chat-settings").open=false;paintReprocessing();paintRunSummary();
 }
 function saveBatchChat(){
   if(!batchActive()||batchJobs)return;
@@ -73,11 +119,13 @@ function paintBatchSources(){
     const row=text("div","","batch-source");
     const chat=video.chat;
     const status=batchJobs?.[index]?.id?"Queued":chat.alignment_confirmed?`Chat stream ${chat.stream_id} · timing confirmed`:chat.stream_id?`Stream ${chat.stream_id} · chat timing not confirmed`:"No chat matching";
-    row.append(text("strong",video.title),text("span",status,"muted"));
+    const layout=$("reuse-layout").checked?savedLayouts.find(l=>l.id===video.previous?.layout_id)?.body.name:"";
+    row.append(text("strong",displayTitle(video.title)),text("span",layout?layout+" · "+status:status,"muted"));
     const edit=action("Chat settings",()=>{saveBatchChat();loadBatchChat(index);paintBatchSources();$("chat-settings").open=true;$("batch-chat-video").focus();});
     edit.disabled=Boolean(batchJobs);row.append(edit);$("batch-source-list").append(row);
   });
 }
+$("reuse-layout").addEventListener("change",paintBatchSources);
 $("run-form").addEventListener("input",()=>{if(batchActive()&&!batchJobs){saveBatchChat();paintBatchSources();}});
 function leaveBatchForSingle(){
   if(batchJobs){goView("process");error("Finish queueing this batch with Retry remaining videos before starting another selection.");return false;}
@@ -97,7 +145,9 @@ $("run-form").onsubmit=async event=>{
       if(chat.alignment_confirmed&&(!Number.isInteger(chat.stream_id)||chat.stream_id<=0||chat.stream_id>2147483647||chat.stream_offset_seconds===null||!Number.isFinite(chat.stream_offset_seconds))){error(`Check the stream ID and timing for ${video.title}.`);return;}
       if(!library?.videos.some(v=>v.url===video.url&&v.available)){error(`${video.title} is no longer available. Update your selection in the library.`);return;}
     }
-    batchJobs=batchVideos.map(video=>({key:crypto.randomUUID(),id:null,body:{...settings,video:video.url,
+    if(!confirmRepeat(batchVideos.map(video=>library.videos.find(v=>v.url===video.url))))return;
+    const batchId=crypto.randomUUID();
+    batchJobs=batchVideos.map(video=>({key:`batch:${batchId}:${crypto.randomUUID()}`,id:null,body:{...settings,...repeatSettings(library.videos.find(v=>v.url===video.url)),video:video.url,
       stream_id:video.chat.alignment_confirmed?video.chat.stream_id:null,
       stream_offset_seconds:video.chat.alignment_confirmed?video.chat.stream_offset_seconds:null,
       alignment_confirmed:video.chat.alignment_confirmed}}));

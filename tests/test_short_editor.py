@@ -124,6 +124,7 @@ def test_audio_cache_billing_and_cap(settings, store, monkeypatch):
     for _ in range(2):
         assert editor.transcribe(settings, None, 2000000, 9000000, ev) == "suomea"
     assert store.usage(run)["request_count"] == 1
+    assert store.usage(run)["requests"][0]["elapsed_seconds"] >= 0
     assert store.get(run)["spent"] == pytest.approx(0.000525)
     assert store.get(run)["reserved"] == 0
     ev.cap = 0.0006
@@ -200,7 +201,7 @@ def test_astra_audio_cache_budget_and_request_log(settings, store, monkeypatch):
         calls.append(content[2]["audio_url"])
         plan = editor.AudioEdit(**decision().model_dump(exclude={"fixes"}), transcript="No hei tää ongelma")
         text = editor.AudioDecisions(edits=[plan]).model_dump_json()
-        usage = dict(input_tokens=200, output_tokens=40, input_tokens_details=dict(cache_write_tokens=100))
+        usage = dict(input_tokens=200, output_tokens=40, input_tokens_details=dict(cache_write_tokens=100, audio_tokens=50))
         return httpx.Response(
             200,
             request=httpx.Request("POST", url),
@@ -215,6 +216,7 @@ def test_astra_audio_cache_budget_and_request_log(settings, store, monkeypatch):
         assert editor.edit_batch([row], ev)[1].transcript == "No hei tää ongelma"
     assert len(set(calls)) == len(calls) == 2
     assert store.get(run)["spent"] == pytest.approx(2 * 0.0034)
+    assert store.usage(run)["requests"][0]["audio_cost"] == pytest.approx(.0004)
     for path in settings.work.glob("*.request.json"):
         assert "data:audio" not in path.read_text("utf-8")
         assert "audio_sha256" in json.loads(path.read_bytes())

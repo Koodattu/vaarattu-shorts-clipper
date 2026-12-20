@@ -115,6 +115,7 @@ test('new highlight requests do not send a preferred runtime',async()=>{
   const submission=writes.find(w=>w.url==='/api/highlights');
   assert.ok(submission);
   assert.equal(Object.hasOwn(submission.body,'target_minutes'),false);
+  assert.equal(submission.body.final_score_floor,67);
 });
 
 

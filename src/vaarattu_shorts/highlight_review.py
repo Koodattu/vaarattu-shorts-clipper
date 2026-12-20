@@ -53,6 +53,18 @@ def passage_ids(spans, items):
     return result
 
 
+def editable_pauses(items, spans):
+    """Use the source edit, since the compiled timeline may already shorten these gaps."""
+    return [
+        f"g{a['id']}:{b['id']}"
+        for a, b in zip(items, items[1:])
+        if a["asset"] == b["asset"] and b["speech_start_us"] - a["speech_end_us"] >= 1500000
+        and not (a["unsafe"] or b["unsafe"] or a.get("gap_unsafe"))
+        and any(s["asset"] == a["asset"] and s["start_us"] <= a["speech_end_us"]
+                and b["speech_start_us"] <= s["end_us"] for s in spans)
+    ]
+
+
 def patch(scene, decision, items, selected):
     """Apply all instructions atomically; never guess an anchor or rewrite speech."""
     old = copy.deepcopy(scene)
@@ -89,9 +101,7 @@ def patch(scene, decision, items, selected):
             ranges.append([position, position])
     result["edit"]["spans"] = [{"first": items[a]["id"], "last": items[b]["id"]} for a, b in ranges]
     base = source.compile_edit(source.Edit(spans=[source.Span(**s) for s in result["edit"]["spans"]], gaps=[], reason=decision.reason), items, allowance=float("inf"))
-    allowed_gaps = {f"g{a['id']}:{b['id']}" for a, b in zip(items, items[1:])
-                    if a["asset"] == b["asset"] and b["speech_start_us"]-a["speech_end_us"] >= 1500000
-                    and any(s["asset"] == a["asset"] and s["start_us"] <= a["speech_end_us"] < b["speech_start_us"] <= s["end_us"] for s in base)}
+    allowed_gaps = set(editable_pauses(items, base))
     gaps = {g["id"]: g for g in result["edit"]["gaps"]}
     seen = set()
     for pause in decision.pauses:
@@ -153,7 +163,14 @@ def cards_for(selected, items, targets, records):
                 other = episode.scene_evidence(selected[j], items)
                 neighbors.append({"sequence": selected[j]["beat"]["id"], "side": "before" if j<i else "after",
                                   "speech": (other[-1]["speech"][-600:] if j<i else other[0]["speech"][:600])})
+        context = source.sequence_items(scene["beat"], items)
+        source_spans = source.compile_edit(
+            source.Edit(spans=scene["edit"]["spans"], gaps=[], reason=scene["edit"]["reason"]),
+            context, allowance=float("inf"),
+        )
         cards.append({"sequence": ident, "output_ranges": evidence, "neighbors": neighbors,
+                      "opens_episode": i == 0, "closes_episode": i == len(selected) - 1,
+                      "editable_pauses": editable_pauses(context, source_spans),
                       "pause_recovery": scene.get("pause_recovery"),
                       "pause_overrides": [{k: v for k, v in gap.items() if k != "reason"} for gap in scene["edit"]["gaps"]], "protected_passages": scene.get("protected_passages", []),
                       "previous_decisions": [{k: v for k, v in r.items() if k != "before_scene"} for r in records if r["sequence"] == ident][-2:]})
@@ -167,11 +184,17 @@ Judge long retained pauses independently of the previous editor. A following rea
 justify a long wait: require speech-supported anticipation or comic timing, otherwise shorten the gap.
 Check pause_recovery fallback_gaps explicitly: these pauses were kept because instructions could not
 be verified, not because an editor established their value.
-Check that a reaction still has its necessary question/setup; do not assume a missing setup is intentional.
+Watch the joins as a Finnish gamer entering mid-stream. Does the opening quickly establish a
+goal, conflict or interesting voice? Does the last beat finish its thought? Restore the shortest
+offered setup if the viewer cannot understand a reaction. Remove trailing logistics after a payoff.
+Check that a new topic does not sound like an answer to a different question in the preceding scene.
+Do not treat a change of topic alone as a defect. Never invent an introduction or bridge.
+If a scene consists only of game dialogue without a distinctive streamer response, remove it.
 Return acceptable when the scene works. Do not invent objections or remove purposeful repetition,
 emotional emphasis or natural short pauses. Return change only for a concrete improvement:
 remove whole supplied output passage ranges, restore only offered reference passages, or change
-an existing retained gap. Pause IDs contain both passage IDs and a colon; evidence is a retained
+an existing retained gap. Copy an exact ID from editable_pauses. If empty, return no pauses.
+Never shorten an already shortened jump cut. Evidence is a retained
 passage ID, never a quotation. shorten uses seconds=0; lead_in uses 1-15 and the following reaction.
 List necessary setup/payoff in protect. Do not remove protected speech. State why the proposed
 change preserves meaning. Consider previous decisions; do not undo an earlier cut just to express
@@ -196,14 +219,14 @@ Return resolved or unresolved with a concrete reason. Reference-only speech is n
     schema = Checks if verify else Decisions
     packs, current = [], []
     for card in cards:
-        if current and (len(current) == 12 or evaluator.request_size(system, json.dumps({"scenes": current+[card]}, ensure_ascii=False), schema) > evaluator.discovery_budget):
+        if current and (len(current) == 4 or evaluator.request_size(system, json.dumps({"scenes": current+[card]}, ensure_ascii=False), schema) > evaluator.discovery_budget):
             packs.append(current)
             current = []
         current.append(card)
     if current:
         packs.append(current)
     lookup = {s["beat"]["id"]: s for s in selected}
-    def request_pack(job):
+    def request_pack(job, suffix=""):
         index, pack = job
         ids = {c["sequence"] for c in pack}
         def validate(result):
@@ -220,8 +243,15 @@ Return resolved or unresolved with a concrete reason. Reference-only speech is n
                 patch(lookup[decision.sequence], decision, items, selected)
         evaluator.report(f"{'Checking corrections' if verify else 'Reviewing scenes'}: batch {index+1} of {len(packs)}.")
         try:
-            results = source.request(evaluator, system, {"scenes": pack}, schema, f"{key}-{index}", validate).scenes
+            results = source.request(
+                evaluator, system, {"scenes": pack}, schema, f"{key}-{index}{suffix}", validate,
+                retry_delays=(5,) if not suffix and len(pack) == 1 else (),
+            ).scenes
         except ModelOutputError:
+            # One failed batch gets two smaller requests instead of two identical retries.
+            if not suffix and len(pack) > 1:
+                mid = len(pack) // 2
+                return request_pack((index, pack[:mid]), "-a") + request_pack((index, pack[mid:]), "-b")
             return [Check(sequence=c["sequence"], verdict="unresolved", reason="The review response could not be verified.") for c in pack]
         verified = []
         for decision in results:

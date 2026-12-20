@@ -7,6 +7,7 @@ async function loadDelivery(){
   try{
     const data=await api("/api/delivery");
     $("cleanup-recordings").replaceChildren();$("cleanup-pending-recordings").replaceChildren();
+    $("retry-removals").hidden=!data.pending_removals;
     const available=data.recordings.filter(r=>r.resolved);
     $("cleanup-status").textContent=`${available.length} recordings ready for cleanup. Final videos, captions and publishing records are kept.`;
     for(const recording of data.recordings){
@@ -20,6 +21,15 @@ async function loadDelivery(){
     $("cleanup-pending").hidden=available.length===data.recordings.length;
   }finally{deliveryBusy=false;$("refresh-delivery").disabled=false;}
 }
+$("retry-removals").onclick=async()=>{
+  $("retry-removals").disabled=true;
+  try{
+    const result=await api("/api/delivery/retry-removals",{method:"POST"});
+    await loadDelivery();
+    if(result.remaining)error("Some files are still in use or inaccessible. Close open previews and retry.");
+  }catch(e){error(e.message);}
+  finally{$("retry-removals").disabled=false;}
+};
 async function loadPostingPlan(){
   if(postingBusy)return;postingBusy=true;$("refresh-posting-plan").disabled=true;$("create-posting-plan").disabled=true;
   try{

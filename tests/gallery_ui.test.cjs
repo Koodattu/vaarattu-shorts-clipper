@@ -39,6 +39,26 @@ function fixture(){
   const filter=(id,value)=>{nodes.get(id).value=value;nodes.get(id).oninput();};
   return {nodes,context,clips,publishing,calls,errors,titles,filter,set fail(value){fail=value;}};
 }
+test("overlap filters compare ready clips on shared clocks and leave multipart timestamps separate",async()=>{
+  const f=fixture();
+  const video=(url,provider,links,title)=>({url,provider,title,duration:350,matched_sources:links.map(url=>({url}))});
+  f.context.library={videos:[
+    video("t","twitch",["y"],"Stream"),video("y","youtube",["t"],"Export"),
+    video("a","youtube",[],"26.3.2026 - Replay"),video("b","youtube",[],"26.3.2026 - Replay"),
+    video("whole","twitch",["first","last"],"Stream"),video("last","youtube",["whole"],"Part 2"),
+  ]};
+  ["y","a","t","b","whole","last","t"].forEach((url,i)=>f.clips[i].source_url=url);
+  f.clips[6].start_us=14e6;f.clips[6].end_us=30e6;
+  f.clips[15].source_url="last";
+  await f.nodes.get("refresh-gallery").onclick();
+  f.filter("gallery-filter","overlap");
+  assert.deepEqual(f.titles(),["Moment 0","Moment 2","Moment 1","Moment 3"]);
+  f.filter("gallery-search","clip-2");
+  assert.deepEqual(f.titles(),["Moment 2"]);
+  f.filter("gallery-posting-filter","posted");
+  assert.deepEqual(f.titles(),[]);
+});
+
 test("gallery combines readiness, posting status and search across paginated clips",async()=>{
   const f=fixture();await f.nodes.get("refresh-gallery").onclick();
   assert.equal(f.titles().length,12);f.nodes.get("next-gallery").onclick();assert.equal(f.titles().length,4);

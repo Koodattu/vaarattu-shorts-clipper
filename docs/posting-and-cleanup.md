@@ -53,6 +53,85 @@ or overwritten with manual receipts. Manage their remote schedules in Buffer.
 For other clips, downloads and manual published-link tracking remain available. Recording a
 manual URL is a human assertion, separate from Buffer-confirmed publication status.
 
+## Reprocessing Shorts
+
+In **Video library**, filter by **All clips rejected** for recordings with at
+least one saved clip and a rejection on every clip. The other review filters
+show recordings with no discoveries, awaiting review, at least one approval,
+or clips ready to post. Approval counts include clips marked ready to post.
+**Select all** includes available matches beyond the visible page and prefers
+a copy with saved audio and a transcript when two platforms match.
+
+Use **Create shorts again** on a single recording or **Create shorts** on a
+selection. Under **Previous Shorts**, choose one of the following options.
+
+- **Full reprocess** downloads fresh audio and transcribes it again.
+- **Rediscover clips** copies verified audio and transcript files from the
+  same source. Every selected source needs its own saved files. A matching
+  upload can have a different clock. Both modes use current editing settings
+  and run discovery again. New video sections still require source access.
+
+Both modes exclude previous clip intervals, including rejected and approved
+clips and clips reserved for posting. Matching Twitch and YouTube recordings
+share this history. A numbered part uses the offset of its start within the
+whole VOD. Processing a single part never deletes its parent Twitch run.
+The exclusion works by source time. An unrelated upload, a shifted edit or
+a repeated joke elsewhere can still produce similar content.
+
+Replacement is optional. When selected, the app checks each recording
+independently. It deletes previous unscheduled clips, including approved
+ones, and their run files only after a complete replacement with verified
+renders and no held clips. An empty, partial or failed replacement leaves
+previous results intact. Changed reviews or revisions can also stop deletion.
+The app rechecks local posting plans and saved Buffer receipts during removal.
+Scheduled, in-flight and uncertain deliveries keep their clips and a minimal
+run record. Fully posted clips can be deleted locally. Posts already online
+are unaffected.
+
+For an immediate reset, open a run under **Runs & clips** and choose
+**Delete run**. Review the counts and confirm. This deletes the individual
+run and its unscheduled clips even without a replacement. Source IDs and time
+ranges remain so later runs can skip old moments. If a file is locked, close
+the preview and choose **Retry file removal** under **Cleanup**.
+
+A prepared batch appears in the library when the local
+`workdir/shorts-batch.json` contains a list of recording URLs and previous
+run IDs (fields `url` and `run`). **Review batch** loads the matching entries
+with full processing, replacement and the previous layouts when available.
+Check model, budget and chat settings before submitting. Nothing starts
+automatically. Entries disappear when their source has a newer run.
+
+## Analytics and cost history
+
+**Analytics** shows estimated API costs in USD. The overview covers both
+pipelines. Filters apply below the overview. Daily amounts use the time of each
+request in Helsinki, with Monday as the start of the week. Older requests
+without a timestamp use the run start. Pending reservations stay separate.
+Local inference and Codex subscription usage do not add to API spend.
+
+Video history uses run start dates and full run costs. Select a title to see
+all attempts across matching recordings. Processing time measures active
+worker time from the first recorded claim. Older runs can still show recorded
+request time and local transcription time. An audio cost, when reported, is
+an estimate included in the edit cost. It uses the input rate before caching.
+
+Shorts comparisons include completed API runs. Every rendered Short counts
+once. Approval and rejection rates use reviewed Shorts, including those ready
+to post. Cost per approved Short divides the group's entire spend by approvals,
+so unreviewed runs can raise it. Each attempt counts its source duration again.
+Compare groups after reviewing them. Differences in footage can affect results.
+
+The batch forecast uses completed runs in that batch to estimate spend per
+source hour, or per video if durations are missing. It subtracts spend already
+recorded on unfinished runs and respects their limits. The forecast can change
+substantially as more videos finish.
+
+Back up `workdir/usage-history.sqlite3` along with both state databases.
+Before a run is removed or reduced to scheduled clips, the studio saves its
+costs, usage counts, source metadata, settings and review totals. It keeps
+no transcripts, prompts or media in this ledger. A failed archive write
+prevents deletion. Archived runs count once even while scheduled clips remain.
+
 ## Cleanup behavior
 
 Cleanup is explicit and applies to one completed recording. Every saved clip must have a final

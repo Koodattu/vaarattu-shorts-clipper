@@ -165,7 +165,7 @@ $("highlight-form").onsubmit=async event=>{
   highlightLock(true);
   try{
     const profile=effectiveModel($("highlight-provider").value),provider=profile.provider;
-    const body={manifest_id:highlightManifest.id,project_title:$("highlight-project-title").value.trim(),segments:collectHighlightSources(),final_score_floor:Number($("highlight-score-floor").value||75),provider,local_model:$("highlight-local").value||"gemma4-31b",context_size:32768,discovery_reasoning:$("highlight-discovery-reasoning").value||"low",verification_reasoning:$("highlight-verification-reasoning").value||"low",budget_usd:["codex","local"].includes(provider)?0:modelBudget("highlight-budget"),video_encoder:$("highlight-encoder").value};
+    const body={manifest_id:highlightManifest.id,project_title:$("highlight-project-title").value.trim(),segments:collectHighlightSources(),final_score_floor:Number($("highlight-score-floor").value||67),provider,local_model:$("highlight-local").value||"gemma4-31b",context_size:32768,discovery_reasoning:$("highlight-discovery-reasoning").value||"low",verification_reasoning:$("highlight-verification-reasoning").value||"low",budget_usd:["codex","local"].includes(provider)?0:modelBudget("highlight-budget"),video_encoder:$("highlight-encoder").value};
     Object.assign(body,modelFields(profile));
     if(provider==="codex")body.codex_model=profile.codex_model||"gpt-6-luna";
     const signature=JSON.stringify(body);

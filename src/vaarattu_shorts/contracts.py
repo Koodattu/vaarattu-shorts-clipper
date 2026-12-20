@@ -145,6 +145,9 @@ class ClipAnalysisOptions(ModelSelection):
 
 class RunRequest(ModelSelection):
     video: str
+    reprocess_mode: Literal["fresh", "rediscover"] = "fresh"
+    replace_previous: bool = False
+    history_token: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     asr: Literal["turbo"] = "turbo"
     provider: Provider = "local"
     local_model: Literal["gemma4-31b", "gemma4-26b-a4b"] = "gemma4-31b"

@@ -107,16 +107,42 @@ function updateGalleryReview(entry){
     item.button.setAttribute("aria-pressed",String(item.status===status));
   }
 }
+function overlappingReadyClips(){
+  const videos=new Map((library?.videos||[]).map(v=>[v.url,v]));
+  const groups=new Map(),overlaps=new Set();
+  for(const clip of galleryClips){
+    if(clip.review_status!=="ready_to_post"||!clip.source_url||!(clip.end_us>clip.start_us))continue;
+    let source=videos.get(clip.source_url);
+    // Split exports use separate clocks. Only compare timestamps on whole recordings.
+    if(source?.provider==="twitch"&&source.matched_sources?.length===1){
+      source=videos.get(source.matched_sources[0].url)||source;
+    }
+    const key=source?.duration&&/^\d{1,2}\.\d{1,2}\.\d{4}\b/.test(source.title)
+      ?JSON.stringify([source.provider,source.title,source.duration]):source?.url||clip.source_url;
+    if(!groups.has(key))groups.set(key,[]);
+    const prior=groups.get(key);
+    for(const other of prior){
+      const common=Math.min(other.end_us,clip.end_us)-Math.max(other.start_us,clip.start_us);
+      if(common>=.8*Math.min(clip.end_us-clip.start_us,other.end_us-other.start_us)){
+        overlaps.add(other);overlaps.add(clip);
+      }
+    }
+    prior.push(clip);
+  }
+  return [...groups.values()].flatMap(group=>group.filter(c=>overlaps.has(c)).sort((a,b)=>a.start_us-b.start_us));
+}
 function paintGallery(){
   $("gallery-count").textContent=galleryClips.length;
   const counts={unreviewed:0,approved:0,not_approved:0,ready_to_post:0};
   for(const clip of galleryClips)counts[clip.review_status||"unreviewed"]++;
-  $("gallery-summary").textContent=`${galleryClips.length} rendered clips · ${counts.unreviewed} unreviewed · ${counts.ready_to_post} ready for posting · ${counts.approved} approved · ${counts.not_approved} not approved`;
+  const overlaps=overlappingReadyClips();
+  $("gallery-summary").textContent=`${galleryClips.length} rendered clips · ${counts.unreviewed} unreviewed · ${counts.ready_to_post} ready for posting · ${counts.approved} approved · ${counts.not_approved} not approved`+(overlaps.length?` · ${overlaps.length} ready clips may overlap`:"");
   const query=$("gallery-search").value.trim().toLocaleLowerCase(),filter=$("gallery-filter").value,postingFilter=$("gallery-posting-filter").value;
-  const items=galleryClips.filter(c=>{
+  const candidates=filter==="overlap"?overlaps:galleryClips;
+  const items=candidates.filter(c=>{
     const posting=galleryPosting.get(c.id)||"not_posted";
     const matchesPosting=postingFilter==="all"||(postingFilter==="not_posted"?["not_posted","scheduled"].includes(posting):posting===postingFilter);
-    return matchesPosting&&(filter==="all"||(c.review_status||"unreviewed")===filter)&&`${c.title} ${gallerySource(c)}`.toLocaleLowerCase().includes(query);
+    return matchesPosting&&(filter==="all"||filter==="overlap"||(c.review_status||"unreviewed")===filter)&&`${c.title} ${gallerySource(c)} ${c.id} ${c.run_id||""}`.toLocaleLowerCase().includes(query);
   });
   galleryPage=Math.min(galleryPage,Math.max(0,Math.ceil(items.length/galleryPageSize)-1));
   const visible=items.slice(galleryPage*galleryPageSize,(galleryPage+1)*galleryPageSize),cards=[];
@@ -136,6 +162,10 @@ function paintGallery(){
   $("gallery-page").textContent=items.length?`${galleryPage*galleryPageSize+1}–${Math.min((galleryPage+1)*galleryPageSize,items.length)} of ${items.length} clips`:"0 clips";
   $("previous-gallery").hidden=galleryPage===0;$("next-gallery").hidden=(galleryPage+1)*galleryPageSize>=items.length;
 }
+$("reset-gallery").onclick=()=>{
+  $("gallery-search").value="";$("gallery-filter").value="all";$("gallery-posting-filter").value="all";
+  galleryPage=0;paintGallery();$("gallery-search").focus();
+};
 $("refresh-gallery").onclick=()=>loadGallery().catch(e=>error(e.message));
 for(const id of ["gallery-search","gallery-filter","gallery-posting-filter"])$(id).oninput=()=>{galleryPage=0;paintGallery();};
 $("previous-gallery").onclick=()=>{galleryPage--;paintGallery();$("gallery-heading").scrollIntoView({behavior:"auto"});};

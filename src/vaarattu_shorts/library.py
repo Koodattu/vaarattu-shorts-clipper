@@ -6,6 +6,7 @@ unique numbered export with the same date/title and duration shares history.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -13,6 +14,25 @@ from zoneinfo import ZoneInfo
 from .contracts import recording_id
 from .highlight_sources import PART, ordered_parts, part_info
 from .stream_data import normalize, recording_date
+
+
+def same_title(export, stream):
+    if normalize(export) == normalize(stream):
+        return True
+    # Archive exports can cut the final chat command in half. Never accept a prefix
+    # of the actual episode title, even when the date and runtime match.
+    if len(export) < 99:
+        return False
+    left, _, commands = export.rpartition("|")
+    right, _, full = stream.rpartition("|")
+    commands, full = commands.strip().casefold(), full.strip().casefold()
+    return (
+        bool(normalize(left))
+        and normalize(left) == normalize(right)
+        and bool(re.fullmatch(r"!\w*(?:\s+!\w*)*", full))
+        and commands.startswith("!")
+        and full.startswith(commands)
+    )
 
 
 def matches(videos):
@@ -56,7 +76,7 @@ def matches(videos):
                 continue
             if (
                 start.astimezone(ZoneInfo("Europe/Helsinki")).date() == date
-                and normalize(vod["title"]) == name
+                and same_title(title, vod["title"])
                 and vod.get("duration")
                 and abs(duration - vod["duration"]) <= 3 * len(group)
             ):
@@ -90,8 +110,9 @@ def with_history(videos, runs):
         complete = [
             r
             for r in direct
-            if (r["state"] == "completed" and r["result"].get("coverage") != "partial")
-            or r["result"].get("coverage") == "complete"
+            if not r["result"].get("scheduled_only")
+            and ((r["state"] == "completed" and r["result"].get("coverage") != "partial")
+                 or r["result"].get("coverage") == "complete")
         ]
         rows[video["url"]] = {
             **video,

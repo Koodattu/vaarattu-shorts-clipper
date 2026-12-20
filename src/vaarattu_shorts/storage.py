@@ -54,6 +54,22 @@ class Store:
                     spent REAL NOT NULL DEFAULT 0, reserved REAL NOT NULL DEFAULT 0,
                     result TEXT NOT NULL DEFAULT '{}'
                 );
+                CREATE TABLE IF NOT EXISTS processing_time(
+                    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+                    elapsed REAL NOT NULL DEFAULT 0, started REAL
+                );
+                CREATE TRIGGER IF NOT EXISTS start_processing AFTER UPDATE OF state ON runs
+                WHEN NEW.state='running' AND OLD.state!='running'
+                BEGIN
+                    INSERT INTO processing_time(run_id,started) VALUES(NEW.id,NEW.updated)
+                    ON CONFLICT(run_id) DO UPDATE SET started=NEW.updated;
+                END;
+                CREATE TRIGGER IF NOT EXISTS stop_processing AFTER UPDATE OF state ON runs
+                WHEN OLD.state='running' AND NEW.state!='running'
+                BEGIN
+                    UPDATE processing_time SET elapsed=elapsed+MAX(0,NEW.updated-started),started=NULL
+                    WHERE run_id=NEW.id AND started IS NOT NULL;
+                END;
                 DROP INDEX IF EXISTS one_active;
                 CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
                 INSERT OR IGNORE INTO preferences VALUES('max_concurrent_jobs', 1);
@@ -61,6 +77,13 @@ class Store:
                 CREATE TABLE IF NOT EXISTS layout_frames(
                     layout_id TEXT PRIMARY KEY REFERENCES layouts(id) ON DELETE CASCADE,
                     name TEXT NOT NULL, image BLOB NOT NULL, width INTEGER, height INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS skipped_moments(
+                    video TEXT NOT NULL, start_us INTEGER NOT NULL, end_us INTEGER NOT NULL,
+                    PRIMARY KEY(video,start_us,end_us)
+                );
+                CREATE TABLE IF NOT EXISTS pending_removals(
+                    kind TEXT NOT NULL, owner TEXT NOT NULL, PRIMARY KEY(kind,owner)
                 );
                 CREATE TABLE IF NOT EXISTS clips(
                     id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id),
@@ -192,29 +215,45 @@ class Store:
         return self.library_videos(channel_id)
 
     def library_videos(self, channel_id, twitch_channel=None):
-        from .library import with_history
-
         with self.connect() as db:
             db.execute("BEGIN")
-            videos = [{**json.loads(r["body"]), "provider": "youtube"} for r in db.execute(
-                "SELECT body FROM youtube_videos WHERE channel_id=?", (channel_id,))]
-            if twitch_channel:
-                videos.extend({**json.loads(r["body"]), "provider": "twitch"} for r in db.execute(
-                    "SELECT body FROM twitch_videos WHERE channel_id=?", (twitch_channel,)))
-            runs = [self.unpack(r) for r in db.execute(
-                "SELECT id,state,config,result FROM runs ORDER BY created DESC,rowid DESC")]
+            from .reprocess import history
+            videos, runs = self.library_data(db, channel_id, twitch_channel)
+            history(db, videos, runs, self.path.parent)
+            return videos
+
+    def library_data(self, db, channel_id, twitch_channel):
+        from .library import with_history
+
+        videos = [{**json.loads(r["body"]), "provider": "youtube"} for r in db.execute(
+            "SELECT body FROM youtube_videos WHERE channel_id=?", (channel_id,))]
+        if twitch_channel:
+            videos.extend({**json.loads(r["body"]), "provider": "twitch"} for r in db.execute(
+                "SELECT body FROM twitch_videos WHERE channel_id=?", (twitch_channel,)))
+        runs = [self.unpack(r) for r in db.execute(
+            "SELECT id,state,config,result FROM runs ORDER BY created DESC,rowid DESC")]
+        for video in videos:
+            if video["provider"] == "youtube":
+                video.setdefault("url", f"https://www.youtube.com/watch?v={video['id']}")
+                video.setdefault("title", "")
         videos.sort(key=lambda v: v["url"])
         videos.sort(key=lambda v: v["published"], reverse=True)
-        return with_history(videos, runs)
+        return with_history(videos, runs), runs
 
     def admit(self, config: dict, request_key: str) -> str:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             old = db.execute("SELECT id,config FROM runs WHERE request_key=?", (request_key,)).fetchone()
             if old:
-                if json.loads(old["config"]) != config:
+                original = json.loads(old["config"])
+                if "prior_shorts" not in config:
+                    original.pop("prior_shorts", None)
+                if original != config:
                     raise ValueError("This request key belongs to a different run.")
                 return old["id"]
+            if "reprocess_mode" in config and "prior_shorts" not in config:
+                from .reprocess import prepare
+                config = prepare(self, db, config)
             run_id = uuid.uuid4().hex
             db.execute(
                 "INSERT INTO runs(id,request_key,config,state,created,updated) VALUES(?,?,?,'queued',?,?)",
@@ -223,17 +262,22 @@ class Store:
             return run_id
 
     def update(self, run_id, **fields):
+        with self.connect() as db:
+            self.write_update(db, run_id, fields)
+
+    @staticmethod
+    def write_update(db, run_id, fields):
+        fields = dict(fields)
         allowed = {"state", "stage", "message", "intent", "progress", "result"}
         if not fields.keys() <= allowed:
             raise ValueError("Invalid update")
         fields["updated"] = time.time()
         if "result" in fields:
             fields["result"] = json.dumps(fields["result"], ensure_ascii=False)
-        with self.connect() as db:
-            db.execute(
-                "UPDATE runs SET " + ",".join(f"{k}=?" for k in fields) + " WHERE id=?",
-                (*fields.values(), run_id),
-            )
+        db.execute(
+            "UPDATE runs SET " + ",".join(f"{k}=?" for k in fields) + " WHERE id=?",
+            (*fields.values(), run_id),
+        )
 
     def control(self, run_id, action):
         with self.connect() as db:

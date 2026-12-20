@@ -114,6 +114,31 @@ def test_failed_review_is_explicitly_unresolved():
     assert results[0].verdict == "unresolved"
 
 
+def test_polish_supplies_real_gap_ids_and_excludes_cut_away_speech():
+    rows = items(6)
+    original = scene("a", "u0", "u4")
+    original["edit"]["spans"] = [{"first": "u0", "last": "u1"}, {"first": "u3", "last": "u4"}]
+    card = review.cards_for([original], rows, {"a"}, [])[0]
+    assert card["editable_pauses"] == ["gu0:u1", "gu3:u4"]
+    rows[0]["gap_unsafe"] = True
+    assert review.cards_for([original], rows, {"a"}, [])[0]["editable_pauses"] == ["gu3:u4"]
+    assert card["opens_episode"] and card["closes_episode"]
+    assert card["output_ranges"][1]["cut_before"] == "jump_cut"
+
+
+def test_failed_polish_batch_is_split_once_with_independent_verdicts():
+    class Truncated(Evaluator):
+        def call(self, system, prompt, schema, key, **kwargs):
+            ids = [row["sequence"] for row in json.loads(prompt)["scenes"]]
+            if len(ids) > 1 or ids == ["a"]:
+                raise ModelOutputError("Truncated")
+            return super().call(system, prompt, schema, key, **kwargs)
+
+    selected = [scene("a", "u0", "u1"), scene("b", "u3", "u4")]
+    results = review.review(selected, items(5), Truncated(), {"a", "b"}, [], "review")
+    assert [(r.sequence, r.verdict) for r in results] == [("a", "unresolved"), ("b", "acceptable")]
+
+
 def test_local_review_omits_global_index_but_includes_neighbors():
     evaluator = Evaluator()
     review.review([scene("a", "u0", "u1"), scene("b", "u3", "u4")], items(5), evaluator, {"a"}, [], "review")

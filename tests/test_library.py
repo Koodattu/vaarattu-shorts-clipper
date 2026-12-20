@@ -65,6 +65,24 @@ def test_same_recording_shares_history_in_both_directions_and_after_restart(stor
     assert sum(v["processed_via_match"] for v in rows.values()) == 1
 
 
+def test_truncated_chat_commands_do_not_hide_a_cross_platform_rerun(store):
+    title = "5.11.2026 - barrens vapaa suora toisto lähetys - https://suomiwow.vaarattu.tv/ | !ccg !studio !forever"
+    seed(store, [yt(title=title[:99])], [vod(title=title, published="2026-11-05T12:00:00Z", duration=7199)])
+    first = finish(store, TWITCH)
+    second = finish(store, YT1, "again")
+    rows = library(store)
+    assert rows[TWITCH]["matched_sources"][0]["run_id"] == second
+    assert rows[yt()["url"]]["matched_sources"][0]["run_id"] == first
+    assert all(v["processed"] and not v["processed_via_match"] for v in rows.values())
+
+
+def test_title_prefix_alone_cannot_connect_different_episodes(store):
+    title = "24.9.2026 - Game night " + "x" * 75
+    seed(store, [yt(title=title)], [vod(title=title + " 2")])
+    finish(store, TWITCH)
+    assert not library(store)[yt()["url"]]["processed"]
+
+
 def parts():
     return [yt(YT2, TITLE + " (Part 2/2)", 2800), yt(YT1, TITLE + " (Part 1/2)", 4400)]
 

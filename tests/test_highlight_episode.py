@@ -155,6 +155,41 @@ class Evaluator:
         return value
 
 
+def test_ranking_only_shares_retained_speech_with_nearby_scenes_on_same_recording():
+    rows = items()
+    rows[-1]["asset"] = "s1"
+    pool = [scene("b0", "u0", "u2"), scene("b1", "u3", "u4"),
+            scene("b2", "u15", "u16"), scene("b3", "u17", "u17")]
+    pool[0]["edit"] = edit(last="u1").model_dump()
+    evaluator = Evaluator()
+    episode.rank_scenes(pool[::-1], rows, evaluator, [])
+    first, second, distant, other = evaluator.calls[0][1]["scenes"]
+    assert first["nearby_after"] == "Thought 3."
+    assert second["nearby_before"] == "Thought 1."
+    assert "nearby_after" not in second and "nearby_before" not in distant
+    assert "nearby_after" not in distant and "nearby_before" not in other
+
+
+def test_rejected_scene_does_not_limit_surviving_neighbors(monkeypatch):
+    def screen(beats, *_):
+        return [{"id": b["id"], "score": 20 if b["id"] == "b1" else 85} for b in beats]
+    monkeypatch.setattr(episode, "screen_scenes", screen)
+    result = episode.plan(items(), Evaluator(), lambda _: None)
+    left, right = result["scene_pool"]
+    assert left["beat"]["context_last"] == "u6"
+    assert right["beat"]["context_first"] == "u7"
+
+
+def test_screening_marks_sustained_english_but_keeps_both_for_judgment():
+    rows = items(2)
+    rows[0]["text"] = "Are you the one who had the key to the house in the city?"
+    rows[1]["text"] = "Ei se escort quest nyt noin hyvin mennyt."
+    evaluator = Evaluator()
+    beats = [scene(f"b{i}", f"u{i}", f"u{i}")["beat"] for i in range(2)]
+    episode.screen_scenes(beats, rows, evaluator, [])
+    assert [c["sustained_english"] for c in evaluator.calls[0][1]["scenes"]] == [True, False]
+
+
 def test_screening_precedes_batched_editing_and_review_removes_repetition():
     evaluator = Evaluator(revise=True)
     result = episode.plan(items(), evaluator, lambda _: None)

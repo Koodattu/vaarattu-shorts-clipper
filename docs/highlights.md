@@ -1,7 +1,8 @@
 # Highlights workflow
 
 Highlights is a separate landscape-video workflow. Open **Highlights** in the
-navigation, or **Create highlight video** on a recording in Video library.
+navigation, or choose **Create highlights** on one or more recordings in Video
+library. A collection opens in selection order. Check the ranges before starting.
 Restart the app and its normal worker together after installing this change.
 No separate service or dependency is required.
 
@@ -35,13 +36,11 @@ place. Twitch public VOD URLs use yt-dlp without browser cookies. Protected or
 unavailable sources can fail acquisition; access restrictions are not bypassed.
 
 Choose a model provider and encoder, then **Create highlight video**.
-For Codex and OpenAI, **Model, score & encoding** also offers separate discovery
-and editing/review reasoning settings: None, Low, Medium, High, and Extra high.
-Both default to Low. Editing/review covers scene editing, ranking, and editorial
-review. New revisions keep the selected settings; existing revisions with a saved
-Low override retain it. Length
-follows the worthwhile content. There is no runtime floor, ceiling, or scene
-quota; weak material is not used to fill time.
+For Codex and OpenAI, **Model & encoding** offers separate reasoning settings
+for discovery and for editing and review. Both default to Low unless the workspace
+overrides them. Editing and review cover scene editing, ranking and editorial
+review. Revisions retain their saved settings. There is no runtime floor,
+ceiling or scene quota.
 Codex uses the configured bridge/model and account allowance; paid API providers
 require a spending limit. Local providers reuse the existing model installation.
 
@@ -55,11 +54,13 @@ require a spending limit. Local providers reuse the existing model installation.
   Only words wholly inside the chosen range reach the editor, and rendering
   rejects retained sections outside those boundaries.
 - Map source scenes in six-minute transcript cores with 90 seconds of context.
-  Enjoyable commentary, personality and exchanges qualify without a standalone
-  punchline. Routine chatter and filler do not. Low discovery reasoning is unchanged.
-- Use Low thinking for new runs and rebuilds. Rate source speech cheaply before
-  detailed editing. Every scene scoring at least 60/100 is eligible; none are
-  excluded to meet a scene count or a preferred runtime.
+  Look for a goal, attempts, consequences, reactions and recurring jokes.
+  A short exchange can also work. The editor needs evidence of the creator's
+  contribution. Sustained English prompts a check for game dialogue while
+  allowing English commentary and reactions to characters.
+- Screen source speech before detailed editing. Every scene scoring at least
+  60/100 is eligible. Only eligible neighbors limit the available setup and
+  aftermath within the 45-second editing context.
 - Edit up to four independent scenes per request, within the model context budget.
   Keep complete thoughts and reactions; remove spoken detours and repetition.
   No proportional allocation based on the unedited scene's length.
@@ -70,14 +71,13 @@ require a spending limit. Local providers reuse the existing model installation.
   retain 1-15 seconds before the following reaction as an inferred gameplay lead-in.
   Unknown visual content alone does not justify retaining long waits. The model
   has not watched gameplay; inference can still be wrong and needs human review.
-- Rate actual edited material in bounded batches, recording every score and reason.
-  The configurable final floor defaults to 75/100; edits marked discard are also excluded. Assemble worthwhile
-  scenes in source order, rejecting overlapping footage. Keep every worthwhile
-  non-overlapping scene, regardless of the resulting duration.
-- Review assembled speech, original neighboring passages, pacing and joins. Revise
-  affected scenes once, re-score their changed edits, then review again. Stop
-  when passed, unchanged or after the second review. This bounds review loops,
-  not scene count or video length. Remaining notes are shown for human review.
+- Rate the retained speech with brief excerpts from adjacent edits up to 90
+  seconds away on the same recording. Discarded edits stay excluded. Assemble
+  qualifying scenes in source order, rejecting overlapping footage.
+- Review openings, endings, joins and pacing in groups of up to four scenes.
+  Supply exact editable pause IDs. Split a failed multi-scene response once
+  for smaller retries. Re-score changes and check the affected transitions.
+  Remaining issues stay visible for human review.
 - Fetch selected video windows with context handles, check their audio alignment
   against the full source audio, and render a 720p draft. Source parts retain their
   own clocks and never form one seamless cut across an unverified part boundary.
@@ -212,8 +212,9 @@ editorial quotas. More worthwhile material can legitimately require more work.
 
 ## Final quality selection and edited-timeline review (21 September 2026)
 
-Initial screening stays at 60/100. The final assembly floor defaults to 75 and can
-be set with **Minimum final score** when starting a run. It does not impose a
+Initial screening stays at 60/100. The studio starts **Minimum scene score** at
+67 for supporting scenes. Use 75 for a tighter selection. The API default remains
+75 when omitted. The threshold does not impose a
 runtime or scene-count quota. The chosen floor, selected count, and planned duration
 are saved and displayed before footage preparation and rendering. Existing saved
 and approved drafts retain their original plans; they are not silently re-filtered.
@@ -327,7 +328,8 @@ floor, not that the source had no worthwhile content.
 
 The selected recording and its player are the main workspace. Use the recording selector to switch
 videos, or expand **New highlight video** to start another. The creation form is open automatically
-when no recordings exist; model, initial score and encoder options are under **Model, score & encoding**.
+when no recordings exist. The initial score is visible in the form. Model and encoder
+options are under **Model & encoding**.
 
 - **Review & edit** contains the score preview, source timeline and an expandable edit request.
 - **Title & thumbnail** groups the posting text and thumbnail tools, keeping the player available

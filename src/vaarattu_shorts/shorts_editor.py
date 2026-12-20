@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import time
 from copy import deepcopy
 from difflib import SequenceMatcher
 
@@ -125,6 +126,7 @@ def transcribe(settings, source, start, end, evaluator, attachment=None):
         evaluator.check()
         for attempt in range(2):
             try:
+                started = time.monotonic()
                 raw, request_id = request_reading(evaluator, stem, content, seconds)
                 break
             except httpx.HTTPError as exc:
@@ -141,7 +143,9 @@ def transcribe(settings, source, start, end, evaluator, attachment=None):
         billed = raw.get("usage", {}).get("seconds", seconds)
         if not isinstance(billed, (int, float)) or not 0 < billed <= seconds:
             billed = seconds
-        evaluator.store.settle(request_id, billed * PRICE_PER_SECOND, {"audio_seconds": billed})
+        evaluator.store.settle(request_id, billed * PRICE_PER_SECOND, {
+            "audio_seconds": billed, "elapsed_seconds": round(time.monotonic() - started, 3)
+        })
         if not isinstance(raw.get("text"), str):
             raise ValueError("The clip transcription was unreadable. Resume to retry.")
         atomic_json(cache, raw)
@@ -465,6 +469,9 @@ def finalize(selection, transcript, source, settings, evaluator, trim_silence, *
     chosen = []
     attempts = 0
     words = transcript["words"]
+    peers = result["verified"] + [
+        {"start_us": a, "end_us": b} for a, b in transcript.get("previous_moments", ())
+    ]
     # Only replace rejected finalists with candidates that passed all checks except the queue cap.
     while pool and attempts < REVIEW_LIMIT + 2 and len(chosen) < REVIEW_LIMIT:
         batch = []
@@ -475,7 +482,7 @@ def finalize(selection, transcript, source, settings, evaluator, trim_silence, *
             if item.get("review_reserve") and any(same_moment(item, r["item"]) for r in batch):
                 continue
             attempts += 1
-            start, end, excerpt, data = edit_window(item, words, result["verified"])
+            start, end, excerpt, data = edit_window(item, words, peers)
             evaluator.report(f"Checking captions for clip {item['review_rank']}.")
             row = {}
             reading = transcribe(settings, source, start, end, evaluator, row if listen else None)

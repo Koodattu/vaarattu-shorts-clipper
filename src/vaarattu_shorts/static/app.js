@@ -10,10 +10,14 @@ let matchingVideo = "", streamLookup = 0;
 const videoBatchSize = 12, clipPageSize = 10;
 let clipPage = 0, displayedRun = null;
 let runList = [], detailSignature = "", clipsSignature = "", runListSignature = "", currentView = "library";
+const viewScroll=new Map();
 function showView(view){
-  const names={library:"Video library",gallery:"Clip gallery",review:"Review queue",process:"New run",results:"Runs & clips",layouts:"Layout presets",editor:"Edit clip",delivery:"Cleanup",publishing:"Publishing",highlights:"Highlights"};
+  const names={library:"Video library",gallery:"Clip gallery",review:"Review queue",process:"New run",results:"Runs & clips",layouts:"Layout presets",editor:"Edit clip",delivery:"Cleanup",publishing:"Publishing",highlights:"Highlights",analytics:"Analytics"};
   if(!names[view])return;
   if(currentView!==view){
+    if(typeof window!=="undefined"&&["library","gallery"].includes(currentView)){
+      viewScroll.set(currentView,window.scrollY);
+    }
     $("notice").hidden=true;
     $("source-player").pause();$("editor-player")?.pause();
     $("review-player").pause();
@@ -27,20 +31,23 @@ function showView(view){
     }
   }
   currentView=view;
-  for(const key of ["library","gallery","review","process","results","layouts","delivery","publishing","highlights"]){
+  for(const key of ["library","gallery","review","process","results","layouts","delivery","publishing","highlights","analytics"]){
     $("view-"+key).hidden=key!==view;
     $("nav-"+key).setAttribute("aria-current",key===(view==="editor"?"results":view)?"page":"false");
   }
   $("editor").hidden=view!=="editor";
   $("view-label").textContent=names[view];
+  $("mobile-view").value=view==="editor"?"results":view;
   const heading=$(view==="library"?"channel-heading":view+"-heading");
   heading.focus({preventScroll:true});
-  $("workspace").scrollIntoView({behavior:"auto"});
+  if(viewScroll.get(view))window.scrollTo(0,viewScroll.get(view));
+  else $("workspace").scrollIntoView({behavior:"auto"});
   if(view==="gallery"&&typeof loadGallery==="function")loadGallery().catch(e=>error(e.message));
   if(view==="review"&&typeof loadReviewQueue==="function")loadReviewQueue();
-  if(view==="process")matchSelectedStream();
+  if(view==="process"){matchSelectedStream();paintReprocessing();paintRunSummary();}
   if(view==="delivery")loadDelivery().catch(e=>error(e.message));
   if(view==="highlights")loadHighlights();
+  if(view==="analytics")studioAnalytics.load();
   if(view==="publishing")loadPublishing().catch(e=>error(e.message));
   if(view==="editor"&&typeof pollEditorRender==="function")pollEditorRender();
 }
@@ -106,6 +113,7 @@ function initWorkspaceModel(state){
       note.hidden=!active;note.textContent=active?open.title:"";
     }
     $("provider").onchange?.();$("highlight-provider").onchange?.();$("publishing-model").onchange?.();
+    paintRunSummary();
     if(typeof editorModelFields==="function")editorModelFields();
   }
   open.disabled=false;
@@ -147,9 +155,18 @@ async function init(){const state=await api("/api/status");token=state.token;con
   $("shorts-editor").onchange=updateFinalEditor;
   $("final-transcription-status").textContent=state.models["large-v3"]?"Large-v3 is prepared. Refines selected clips before rendering; Turbo still scans the full recording.":"Prepare large-v3 to enable final caption refinement. See docs/setup.md.";
   $("provider").onchange=()=>{updateFinalEditor();const p=effectiveModel($("provider").value).provider,codex=p==="codex",local=p==="local";$("budget").disabled=codex||local||workspaceModel.choice!=="default";$("budget").required=!codex&&!local;$("budget-field").hidden=codex||local;$("local-settings").hidden=!local;$("codex-note").hidden=!codex;$("reasoning-settings").hidden=!codex&&p!=="openai";};$("provider").onchange();
-  await layouts();restoreLayout();await refresh();
+  await layouts();restoreLayout();paintRunSummary();await refresh();
 }
 $("job-concurrency").onchange=async()=>{const select=$("job-concurrency");select.disabled=true;try{const result=await api("/api/concurrency",{method:"POST",body:JSON.stringify({max_concurrent_jobs:Number(select.value)})});concurrencyLimit=result.max_concurrent_jobs;await refresh();}catch(e){select.value=String(concurrencyLimit);error(e.message);}finally{select.disabled=false;}};
+function paintRunSummary(){
+  const profile=effectiveModel($("provider").value);
+  const count=typeof batchActive==="function"&&batchActive()?batchVideos.length:1;
+  const amount=usesApi(profile.provider)?modelBudget("budget"):0;
+  const cap=amount>0?("Up to $"+(amount*count).toFixed(2)+" total"):"";
+  const editor=profile.provider==="openai"&&$("shorts-editor").checked?"GPT-Transcribe + Astra":"";
+  $("run-summary").textContent=[count+(count===1?" recording":" recordings"),modelLabel(profile),
+    workspaceModel.reasoning_effort?workspaceModel.reasoning_effort+" reasoning":"",editor,cap].filter(Boolean).join("\n");
+}
 function runRequest(){
   const profile=effectiveModel($("provider").value),selectedProvider=profile.provider;
   const paid=usesApi(selectedProvider),budget=paid?modelBudget("budget"):0;
@@ -167,20 +184,26 @@ function runRequest(){
 }
 $("run-form").onsubmit=async event=>{event.preventDefault();if(submittingRun)return;submittingRun=true;error("");$("run-button").disabled=true;try{
   const body=runRequest();
+  const video=librarySource(body.video);
+  if(!confirmRepeat([video]))return;
+  Object.assign(body,repeatSettings(video));
   const result=await api("/api/runs",{method:"POST",headers:{"Idempotency-Key":crypto.randomUUID()},body:JSON.stringify(body)});activeRun=result.id;await refresh();goView("results");
 }catch(e){error(e.message);}finally{submittingRun=false;$("run-button").disabled=false;}};
 function paintRuns(){
-  const signature=JSON.stringify([activeRun,runList.map(run=>[run.id,run.state,run.config.video]),library?.videos.map(video=>[video.id,video.title])]);
+  const query=$("run-search").value.trim().toLocaleLowerCase();
+  const signature=JSON.stringify([query,activeRun,runList.map(run=>[run.id,run.state,run.config.video]),library?.videos.map(video=>[video.id,video.title])]);
   if(signature===runListSignature)return;runListSignature=signature;
   $("runs").replaceChildren();$("runs-count").textContent=runList.length;
   if(!runList.length)$("runs").append(text("p","Your runs will appear here.","muted"));
   for(const run of runList){
     const video=library?.videos.find(v=>(v.provider!=="twitch"&&v.id===run.config.video)||v.url===run.config.video);
+    if(query&&![run.id,run.state,run.config.video,video?.title].join(" ").toLocaleLowerCase().includes(query))continue;
     const row=action("",async()=>{activeRun=run.id;paintRuns();await detail();});
     row.className="run-row"+(run.id===activeRun?" selected":"");row.setAttribute("aria-pressed",String(run.id===activeRun));
-    row.append(text("strong",video?.title||run.config.video),text("span",run.state.charAt(0).toUpperCase()+run.state.slice(1)));
+    row.append(text("strong",video?displayTitle(video.title):run.config.video),text("span",run.state.charAt(0).toUpperCase()+run.state.slice(1)));
     $("runs").append(row);
   }
+  if(!$("runs").children.length)$("runs").append(text("p","No matching runs.","muted"));
 }
 async function refresh(){const runs=await api("/api/runs");const active=runs.find(r=>["queued","running"].includes(r.state));$("run-button").disabled=submittingRun;$("run-availability").hidden=!active;
   if(!activeRun&&runs.length)activeRun=(active||runs[0]).id;
@@ -189,7 +212,7 @@ async function refresh(){const runs=await api("/api/runs");const active=runs.fin
   if(currentView==="gallery"&&typeof loadGallery==="function")await loadGallery();
   if(active&&!polling){polling=true;setTimeout(async()=>{polling=false;try{await refresh();}catch(e){error(e.message);}},2000);}
 }
-async function loadLibrary(){const next=await api("/api/videos");if(JSON.stringify(next)!==JSON.stringify(library)){library=next;paintLibrary();if(currentView==="process")matchSelectedStream();}}
+async function loadLibrary(){const next=await api("/api/videos");if(JSON.stringify(next)!==JSON.stringify(library)){library=next;paintLibrary();if(currentView==="process"){matchSelectedStream();paintReprocessing();}}}
 function videoThumbnail(video){return video.provider==="twitch"?(video.thumbnail||"/static/recording-placeholder.svg"):`https://i.ytimg.com/vi/${video.id}/mqdefault.jpg`;}
 function paintLibrary(){
   if(!library)return;
@@ -226,28 +249,145 @@ function paintLibrary(){
   if(typeof paintLibrarySelection==="function")paintLibrarySelection();
   if(videoObserver){videoObserver.disconnect();if(more&&!fetchingVideos&&!videoLoadPaused)videoObserver.observe($("video-load-more"));}
 }
+function librarySource(value){
+  const input=value.trim();
+  const direct=library?.videos.find(v=>v.url===input||(v.provider!=="twitch"&&v.id===input));
+  if(direct||!input)return direct;
+  let url;
+  try{url=new URL(input);}catch{return;}
+  const host=url.hostname.replace(/^(www\.|m\.)/,"");
+  const parts=url.pathname.split("/");
+  if(host==="twitch.tv"&&parts[1]==="videos")return library?.videos.find(v=>v.provider==="twitch"&&v.id===parts[2]);
+  const id=host==="youtu.be"?parts[1]:host==="youtube.com"?(parts[1]==="watch"?url.searchParams.get("v"):parts[2]):null;
+  return library?.videos.find(v=>v.provider!=="twitch"&&v.id===id);
+}
+function processedOnBoth(video){
+  return video.completed_run_id&&!video.processed_via_match&&video.matched_sources?.some(
+    other=>other.run_id&&other.run_id!==video.completed_run_id&&
+    !library.videos.find(v=>v.url===other.url)?.processed_via_match
+  );
+}
+function includesMatchingRecordings(videos){
+  const selected=new Set(videos.map(v=>v?.url));
+  return videos.some(v=>v?.matched_sources?.some(other=>selected.has(other.url)));
+}
+function repeatVideos(){
+  if(typeof batchActive==="function"&&batchActive())return batchVideos.map(v=>library.videos.find(row=>row.url===v.url));
+  return [librarySource($("video").value)];
+}
+let repeatSignature="";
+function paintReprocessing(){
+  const videos=repeatVideos().filter(Boolean);
+  const previous=videos.map(v=>v.previous).filter(p=>p?.runs.length||p?.excluded);
+  $("reprocess-settings").hidden=!previous.length;
+  const signature=JSON.stringify(videos.map(v=>[v.url,v.previous?.history_token]));
+  if(signature!==repeatSignature){
+    repeatSignature=signature;
+    $("replace-previous").checked=false;
+    $("reuse-layout").checked=false;
+    $("reprocess-mode").value="fresh";
+  }
+  $("layout").disabled=$("reuse-layout").checked;
+  if(!previous.length)return;
+  const canReuse=videos.every(v=>v.previous?.can_reuse);
+  const layouts=videos.every(v=>savedLayouts.some(l=>l.id===v.previous?.layout_id));
+  $("reuse-layout-field").hidden=!layouts;
+  if(!layouts){$("reuse-layout").checked=false;$("layout").disabled=false;}
+  $("rediscover-option").disabled=!canReuse;
+  if(!canReuse)$("reprocess-mode").value="fresh";
+  const sum=key=>previous.reduce((total,row)=>total+row[key],0);
+  const count=sum("excluded");
+  $("reprocess-count").textContent=count?`Skip ${count} previous source ${count===1?"range":"ranges"}, including approved and rejected clips.`:"No previous clips to skip.";
+  $("reprocess-help").textContent=$("reprocess-mode").value==="rediscover"?
+    "Find new moments using the saved audio and transcript.":canReuse?
+    "Download and transcribe again. Find new moments with the current settings.":
+    "Download and transcribe again. Saved audio and transcripts are unavailable for one or more selected sources.";
+  $("replace-previous").disabled=!previous.some(row=>row.runs.length);
+  $("replace-warning").hidden=!$("replace-previous").checked;
+  const remove=sum("deletable"),kept=sum("protected");
+  $("replace-warning").textContent=`Delete ${remove} unscheduled ${remove===1?"clip":"clips"}, including approved clips. `+
+    (kept?`Keep ${kept} reserved for posting. `:"")+"If a run fails, is incomplete or finds no new clips, its previous results stay.";
+
+}
+function repeatSettings(video){
+  if(!video?.previous)return {};
+  const replace=Boolean($("replace-previous").checked&&video.previous.runs.length);
+  return {reprocess_mode:$("reprocess-mode").value||"fresh",replace_previous:replace,
+    history_token:replace?video.previous.history_token:null,
+    ...($("reuse-layout").checked?{layout_id:video.previous.layout_id}:{})};
+}
+$("reprocess-mode").onchange=paintReprocessing;
+$("replace-previous").onchange=paintReprocessing;
+$("reuse-layout").onchange=paintReprocessing;
+function confirmRepeat(videos){
+  if($("replace-previous").checked&&videos.some(v=>v?.previous?.runs.length)){
+    if(includesMatchingRecordings(videos)){
+      error("Choose just one copy of each recording before replacing runs.");
+      return false;
+    }
+    return window.confirm("Replace previous runs?\n\n"+$("replace-warning").textContent+
+      "\n\nThis deletes local files and review history permanently. Published posts stay online. Start processing?");
+  }
+  const active=v=>["queued","running","paused"].includes(v?.state);
+  const repeats=videos.filter(v=>v&&(v.processed||v.partially_processed||active(v)||
+    v.matched_sources?.some(other=>active(library.videos.find(row=>row.url===other.url)))));
+  const overlap=includesMatchingRecordings(videos);
+  if(!repeats.length&&!overlap)return true;
+  const lines=overlap?["This batch includes both Twitch and YouTube copies of a recording."]:[];
+  if(repeats.length)lines.push("Already processed, partially processed or in progress:\n"+repeats.slice(0,4).map(v=>v.title).join("\n")+(repeats.length>4?"\n+"+(repeats.length-4)+" more":""));
+  return window.confirm(lines.join("\n\n")+"\n\nStart another run for each selection? API charges may apply again.");
+}
+function displayTitle(title){
+  return title.replace(/\s*(?:-+>?)?\s*https?:\/\/\S+(?:\s*\|\s*![^()]*)?(?=\s*(?:\((?:part|osa)\s+\d+\/\d+\))?\s*$)/i,"").trim()||title;
+}
+function resetLibraryFilters(){
+  $("video-search").value="";$("video-source").value="all";$("video-filter").value="all";
+  $("video-search").oninput();$("video-search").focus();
+}
+function matchShortsStatus(video,filter){
+  const previous=video.previous;
+  switch(filter){
+    case "both":return processedOnBoth(video);
+    case "partial":return video.partially_processed;
+    case "processed":return video.processed;
+    case "unprocessed":return !video.processed;
+    case "rejected":return previous?.all_rejected;
+    case "waiting":return previous?.unreviewed>0;
+    case "approved":return previous?.approved>0;
+    case "ready":return previous?.ready>0;
+    case "empty":return previous?.no_candidates;
+    default:return true;
+  }
+}
 function filteredLibraryVideos(){
   const query=$("video-search").value.trim().toLocaleLowerCase(), filter=$("video-filter").value, source=$("video-source").value||"all";
-  return (library?.videos||[]).filter(v=>(source==="all"||(v.provider||"youtube")===source)&&(filter==="all"||(filter==="partial"?v.partially_processed:filter==="processed"?v.processed:!v.processed))&&`${v.title} ${v.id}`.toLocaleLowerCase().includes(query));
+  return (library?.videos||[]).filter(v=>(source==="all"||(v.provider||"youtube")===source)&&matchShortsStatus(v,filter)&&
+    `${v.title} ${v.id} ${v.url}`.toLocaleLowerCase().includes(query));
 }
 function canFetchOlderVideos(){return Boolean(library?.configured&&library.has_older&&$("video-source").value!=="twitch");}
+async function openLibraryRun(id){
+  activeRun=id;paintRuns();await detail();goView("results");
+}
 function createVideoCard(video){
   const row=text("article","","channel-video");
   const img=document.createElement("img");img.src=videoThumbnail(video);img.alt="";img.loading="lazy";img.width=160;img.height=90;row.append(img);
   const selection=text("label","","video-select"), checkbox=document.createElement("input");
-  checkbox.type="checkbox";checkbox.disabled=!video.available;checkbox.setAttribute("aria-label",`Select ${video.title} for batch shorts`);
+  checkbox.type="checkbox";checkbox.disabled=!video.available;checkbox.setAttribute("aria-label",`Select ${video.title} for shorts or highlights`);
   checkbox.onchange=()=>toggleLibraryVideo(video,checkbox.checked);
   selection.append(checkbox,text("span","Select"));row.append(selection);
-  const info=text("div","","channel-video-info");const title=text("h2",video.title);title.title=video.title;info.append(title);
+  const info=text("div","","channel-video-info");const title=text("h2",displayTitle(video.title));title.title=video.title;info.append(title);
   const provider=video.provider==="twitch"?"Twitch":"YouTube";
   const seconds=Math.floor(video.duration||0);const duration=seconds?`${Math.floor(seconds/3600)}:${String(Math.floor(seconds/60)%60).padStart(2,"0")}:${String(seconds%60).padStart(2,"0")}`:"Duration unavailable";
   const metadata=text("p","","video-metadata");
   const link=document.createElement("a");link.href=video.url;link.target="_blank";link.rel="noopener";link.textContent=`${provider} ↗`;link.setAttribute("aria-label",`Open ${video.title} on ${provider}`);
   metadata.append(link,text("span",video.published?new Date(video.published).toLocaleDateString():"Date unavailable"),text("span",duration));info.append(metadata);
-  const states={not_started:"Not started",queued:"Queued",running:"Processing",paused:"Paused",failed:"Failed",cancelled:"Cancelled",completed:video.outcome==="no_candidates"?"No suitable clips":video.outcome==="needs_attention"?"Clips need attention":"Completed"};
+  const states={not_started:"Not started",queued:"Queued",running:"Processing",paused:"Paused",failed:"Failed",cancelled:"Cancelled",completed:video.outcome==="scheduled_only"?"Scheduled clips kept":video.outcome==="no_candidates"?"No suitable clips":video.outcome==="needs_attention"?"Clips need attention":"Completed"};
   const matched=video.matched_sources||[];
-  const progress=video.processed_via_match?"Processed on matching recording":video.partially_processed?`${matched.filter(v=>v.processed).length} of ${matched.length} parts processed`:`${video.processed?"Processed · ":""}${states[video.state]||video.state}`;
+  const progress=processedOnBoth(video)?"Processed on both platforms":video.processed_via_match?"Processed on matching recording":video.processed&&video.state==="completed"&&states[video.state]==="Completed"?"Processed":video.partially_processed?`${matched.filter(v=>v.processed).length} of ${matched.length} parts processed`:`${video.processed?"Processed · ":""}${states[video.state]||video.state}`;
   const status=text("p",`${progress}${video.run_id&&(video.processed_via_match||video.partially_processed)?` · ${states[video.state]||video.state}`:""}${video.available?"":" · Recording unavailable"}`,"video-status"+(video.outcome==="needs_attention"||video.state==="failed"?" attention":video.processed?" complete":["running","queued"].includes(video.state)?" active":""));
+  const history=video.previous;
+  if(history?.total)status.textContent+=` · ${history.approved}/${history.total} approved`+
+    (history.unreviewed?` · ${history.unreviewed} awaiting review`:"");
   info.append(status);
   if(matched.length){
     const details=text("details","","recording-matches");
@@ -256,18 +396,24 @@ function createVideoCard(video){
     for(const other of matched){
       const link=document.createElement("a");link.href=other.url;link.target="_blank";link.rel="noopener";link.textContent=`${other.title} · ${other.processed?"Processed":"Not yet processed"}`;
       const line=text("p","");line.append(link);details.append(line);
+      if(other.run_id&&other.run_id!==video.completed_run_id){
+        details.append(action("View matched run",()=>openLibraryRun(other.run_id)));
+      }
     }
     info.append(details);
   }else if(video.match_status==="ambiguous"||video.match_status==="incomplete_parts"){
     info.append(text("p",video.match_status==="ambiguous"?"Multiple possible matches · History kept separate":"Recording parts missing or duplicated · History kept separate","muted"));
   }
-  const buttons=text("div","","video-actions");const select=action(video.processed?"Create shorts again":"Create shorts",()=>{if(typeof leaveBatchForSingle==="function"&&!leaveBatchForSingle())return;$("video").value=video.url;paintSelectedVideo();goView("process");$("video").focus();});select.disabled=!video.available;buttons.append(select);
-  const highlight=action("Create highlights",()=>openHighlights(video.url));highlight.disabled=!video.available;buttons.append(highlight);
-  if(video.run_id)buttons.append(action("View run",async()=>{activeRun=video.run_id;paintRuns();await detail();goView("results");}));
-  if(video.completed_run_id&&video.completed_run_id!==video.run_id)buttons.append(action("Previous results",async()=>{activeRun=video.completed_run_id;paintRuns();await detail();goView("results");}));
+  const buttons=text("div","","video-actions");const select=action(video.processed?"Create shorts again":"Create shorts",()=>{if(typeof leaveBatchForSingle==="function"&&!leaveBatchForSingle())return;$("video").value=video.url;paintSelectedVideo();goView("process");$("video").focus();});select.disabled=!video.available;
+  if(!video.processed)buttons.append(select);
+  const highlight=action("Create highlights",()=>openHighlights(video.url));highlight.disabled=!video.available;
+  if(video.run_id)buttons.append(action("View run",()=>openLibraryRun(video.run_id)));
+  if(video.completed_run_id&&video.completed_run_id!==video.run_id)buttons.append(action("Previous results",()=>openLibraryRun(video.completed_run_id)));
+  buttons.append(highlight);
+  if(video.processed)buttons.append(select);
   row.append(info,buttons);return row;
 }
-function paintSelectedVideo(){const video=library?.videos.find(v=>v.url===$("video").value||(v.provider!=="twitch"&&v.id===$("video").value));const box=$("selected-video");box.replaceChildren();box.hidden=!video;if(video){const img=document.createElement("img");img.src=videoThumbnail(video);img.alt="";box.append(img,text("p",video.title));if(video.processed)box.append(text("p","Already processed. Starting a new run will process this recording again.","muted"));else if(video.partially_processed)box.append(text("p","Some matching YouTube parts are already processed. This run will process the whole Twitch recording.","muted"));}
+function paintSelectedVideo(){const video=librarySource($("video").value);const box=$("selected-video");box.replaceChildren();box.hidden=!video;if(video){const img=document.createElement("img");img.src=videoThumbnail(video);img.alt="";box.append(img,text("p",displayTitle(video.title)));if(video.processed)box.append(text("p","Already processed. Starting a new run will process this recording again.","muted"));else if(video.partially_processed)box.append(text("p","Some matching YouTube parts are already processed. This run will process the whole Twitch recording.","muted"));}
   if(matchingVideo!==$("video").value){matchingVideo=$("video").value;resetStreamMatch();$("stream-query").value=video?.title||"";}
   if(video&&!$("stream-query").value)$("stream-query").value=video.title;
 }
@@ -276,7 +422,7 @@ function matchSelectedStream(){
   paintSelectedVideo();
   if(library&&$("video").value.trim()&&!$("stream-id").value&&!$("find-stream").disabled)return findStream();
 }
-$("video").oninput=()=>{paintSelectedVideo();if(library?.videos.some(v=>v.url===$("video").value||(v.provider!=="twitch"&&v.id===$("video").value)))matchSelectedStream();};
+$("video").oninput=()=>{paintSelectedVideo();paintReprocessing();if(library?.videos.some(v=>v.url===$("video").value||(v.provider!=="twitch"&&v.id===$("video").value)))matchSelectedStream();};
 $("video").onchange=matchSelectedStream;
 function resetStreamMatch(){streamLookup++;$("stream-id").value="";$("stream-offset").value="";$("alignment").checked=false;$("stream-matches").replaceChildren();$("stream-match-status").textContent="";$("find-stream").disabled=false;$("check-stream").disabled=false;}
 function chooseStream(match){
@@ -356,7 +502,13 @@ function recordingContextUrl(value,startUs){
 }
 async function detail(){
   if(!activeRun){$("run-detail").replaceChildren(text("h3","Your first run starts here"),text("p","Choose a recording from the library, then start a new run. Its progress and clips will appear here.","muted"));$("clips").replaceChildren();$("clip-count").textContent="0 clips";return;}
-  const run=await api(`/api/runs/${activeRun}`);
+  let run;
+  try{run=await api(`/api/runs/${activeRun}`);}
+  catch(e){
+    if(e.status!==404)throw e;
+    activeRun=null;detailSignature="";clipsSignature="";
+    return detail();
+  }
   if(run.id!==activeRun)return;
   const signature=JSON.stringify(run);if(signature===detailSignature)return;detailSignature=signature;
   const box=$("run-detail"),usageOpen=$("run-usage")?.open;
@@ -381,7 +533,21 @@ async function detail(){
   const usageLink=document.createElement("a");usageLink.href=`/api/runs/${run.id}/usage`;usageLink.download=`usage-${run.id}.json`;usageLink.textContent="Download usage report";usageDetails.append(usageLink);
   box.append(usageDetails);
   const controls=text("div","","actions");for(const [label,op,states] of [["Pause","pause",["running","queued"]],["Resume / retry","resume",["paused","failed","cancelled"]],["Cancel","cancel",["running","queued","paused"]]])if(states.includes(run.state))controls.append(action(label,async()=>{await api(`/api/runs/${run.id}/${op}`,{method:"POST"});await refresh();}));box.append(controls);
-  if(run.can_recheck){
+  if(["completed","cancelled","failed"].includes(run.state)){
+    controls.append(action("Delete run",async()=>{
+      const endpoint=`/api/runs/${run.id}`;
+      const plan=await api(endpoint+"/deletion");
+      const title=librarySource(run.config.video)?.title||run.config.video;
+      const warning=`Delete this run of ${displayTitle(title)}?\n\nDelete ${plan.delete} clips, including ${plan.approved} approved. Keep ${plan.keep} reserved for posting.\n\nSource files and review history will be deleted permanently. Published posts stay online. Future runs skip these moments.`;
+      if(!window.confirm(warning))return;
+      const result=await api(endpoint,{method:"DELETE",body:JSON.stringify(plan)});
+      activeRun=null;detailSignature="";clipsSignature="";
+      await refresh();
+      $("notice").textContent=result.remaining?"Some files are still in use. Retry file removal in Cleanup.":result.keep?"Scheduled clips kept. Other results deleted.":"Run deleted.";
+      $("notice").hidden=false;
+    }));
+  }
+  if(run.can_recheck&&!run.result?.scheduled_only){
     const recovery=text("details","","disclosure");recovery.append(text("summary","Recheck excluded moments"));
     recovery.append(text("p","Reuses saved suggestions and transcription, keeps existing clips, and makes new model requests only to recheck exclusions. Your current run's provider and spending limit apply.","muted"));
     recovery.append(action("Recheck excluded moments",async()=>{await api(`/api/runs/${run.id}/recheck`,{method:"POST"});await refresh();}));box.append(recovery);
@@ -660,4 +826,10 @@ $("layout-form").onsubmit=async event=>{
     $("layout-saved").textContent="Preset saved and selected for your next run"+(forEditor?" and this clip.":".");error("");
   }catch(e){error(e.message);}finally{$("save-layout").disabled=false;updatePresetActions();}
 };
+$("mobile-view").onchange=()=>goView($("mobile-view").value);
+$("run-search").oninput=paintRuns;
+$("run-form").oninput=paintRunSummary;
+$("run-form").onchange=paintRunSummary;
+$("clear-library-filters").onclick=resetLibraryFilters;
+$("library-display").onchange=()=>{$("channel-videos").className="channel-videos "+$("library-display").value;};
 init().catch(e=>error(e.message));

@@ -192,6 +192,11 @@ def scene_evidence(scene, items, with_context=False, output_start_us=0, previous
 
 EDIT_RULES = RULES + """
 Edit each supplied scene independently into enjoyable commentary, personality, exchanges and reactions.
+Read the full scene and continuation before selecting ranges. Start where the viewer can understand
+the goal. Preserve the false start or failed attempt that makes a later success funny. For repeated
+attempts keep only those that change the stakes. Let the creator react before leaving the scene.
+Prefer intact exchanges to jump cuts between every line. A new range must still make sense after
+the previous retained words. Discard NPC-only scenes even when the script is funny.
 Remove repetitive explanations, routine coordination, abandoned tangents and waiting. Preserve setup,
 meaning, qualifications and payoff; retain complete thoughts, not staccato word-level fragments.
 Long verified speech gaps are shortened automatically, with speech margins. Do not describe ordinary
@@ -329,10 +334,18 @@ final selection: do not pick a handful to fill a runtime. Score independently on
 commentary/personality, 75-89 strong, 90-100 exceptional. Judge the actual retained speech, runtime,
 repetition and long gaps, not an earlier model's enthusiasm. Concise ordinary entertaining moments count.
 Output timestamps and pause_before describe the actual edited scene. [CUT] is a jump cut, not waiting.
-An expensive long excerpt needs more substance. Return each supplied ID exactly once with a brief
+Anchor 75+ to specific creator-led developments: memorable voice, a setup paid off, a surprising
+consequence or an explanation that changes how a gamer sees the situation. A necessary setup that
+makes a nearby payoff intelligible can also earn 75+. Nearby excerpts are possible neighbors,
+not guaranteed inclusions. Never credit this scene for something that appears only next door.
+Penalize a disorienting opening, a clipped reaction or cuts that change meaning. Score game dialogue
+without a creator contribution below 40. An expensive long excerpt needs more substance.
+Return each supplied ID exactly once with a brief
 concrete reason; no quota. Excerpts marked abbreviated are incomplete evidence, not continuous speech."""
     cards, rankings = [], []
-    for seq in pool:
+    positions = {u["id"]: i for i, u in enumerate(items)}
+    previous = None
+    for seq in sorted(pool, key=lambda s: positions[s["beat"]["first"]]):
         evidence = scene_evidence(seq, items)
         if not evidence or seq["edit"]["value"] < 2:
             rankings.append({"id": seq["beat"]["id"], "score": 0, "reason": "Discarded during scene editing."})
@@ -340,8 +353,16 @@ concrete reason; no quota. Excerpts marked abbreviated are incomplete evidence, 
         speech = "\n[CUT]\n".join(s["speech"] for s in evidence)
         excerpt = speech if len(speech) <= 2400 else speech[:900]+"\n[...]\n"+speech[len(speech)//2-300:len(speech)//2+300]+"\n[...]\n"+speech[-900:]
         spans = compiled(seq, items)
-        cards.append({"id": seq["beat"]["id"], "edited_seconds": round(seconds(spans), 2),
-                      "retained_ranges": len(spans), "speech": excerpt, "abbreviated": len(speech)>2400})
+        card = {"id": seq["beat"]["id"], "edited_seconds": round(seconds(spans), 2),
+                "retained_ranges": len(spans), "speech": excerpt, "abbreviated": len(speech)>2400}
+        first, last = spans[0], spans[-1]
+        if previous and first["asset"] == previous["asset"]:
+            gap = first["start_us"] - previous["end_us"]
+            if 0 <= gap <= 90_000_000:
+                cards[-1]["nearby_after"] = items[positions[first["first"]]]["text"][:180]
+                card["nearby_before"] = items[positions[previous["last"]]]["text"][-180:]
+        cards.append(card)
+        previous = last
     return rankings + rate_cards(cards, evaluator, system, "episode-rank", "Comparing edited scenes", warnings)
 
 
@@ -382,13 +403,19 @@ Rate every source scene's potential AFTER removing filler and waiting. This is a
 assessment, not a final edit. 0-39 routine/unusable, 40-59 weak or dependent on unseen visuals,
 60-74 worthwhile personality/commentary, 75-89 strong, 90-100 exceptional. Do not reward raw duration.
 Judge supplied speech, not the discovery reason. Ordinary entertaining exchanges count. Return every
-ID exactly once with a brief concrete reason. Abbreviated excerpts are incomplete evidence."""
+ID exactly once with a brief concrete reason. Abbreviated excerpts are incomplete evidence.
+Identify the creator's actual words and the change, observation or payoff they support.
+Sustained English is a cue to check for NPCs, never proof of a speaker. Score a scene carried
+by game dialogue below 40. A setup with an identifiable later consequence deserves editing."""
     cards = []
+    from .transcribe import caption_language
+
     for beat in beats:
         a, b = source.bounds(source.Span(first=beat["first"], last=beat["last"]), items)
         speech = source.speech_rows(items[a:b+1])
         excerpt = speech if len(speech) <= 3000 else speech[:1100]+"\n[...]\n"+speech[len(speech)//2-400:len(speech)//2+400]+"\n[...]\n"+speech[-1100:]
-        cards.append({"id": beat["id"], "speech": excerpt, "abbreviated": len(speech)>3000})
+        cards.append({"id": beat["id"], "speech": excerpt, "abbreviated": len(speech)>3000,
+                      "sustained_english": caption_language(items[a:b+1]) == "en"})
     return rate_cards(cards, evaluator, system, "episode-screen", "Assessing source scenes", warnings)
 
 
@@ -546,16 +573,18 @@ def plan(items, evaluator, progress, previous=None, guidance="", final_score_flo
     warnings = []
     reuse = previous and previous.get("version") in {"episode-v4", VERSION}
     beats = copy.deepcopy(previous["beats"]) if reuse else source.discover(items, evaluator, lambda p: progress(p*0.25), warnings)
-    positions = {u["id"]: i for i, u in enumerate(items)}
-    for left, right in zip(beats, beats[1:]):
-        if items[positions[left["last"]]]["asset"] == items[positions[right["first"]]]["asset"]:
-            middle = (positions[left["last"]]+positions[right["first"]])//2
-            left["context_last"] = items[middle]["id"]
-            right["context_first"] = items[middle+1]["id"]
     screening = copy.deepcopy(previous["screening"]) if reuse else screen_scenes(beats, items, evaluator, warnings)
     progress(0.35)
     eligible = {r["id"] for r in screening if r["score"] >= 60}
     candidates = [b for b in beats if b["id"] in eligible]
+    # A rejected neighbor must not fence off the setup of a scene that survived screening.
+    if not reuse:
+        positions = {u["id"]: i for i, u in enumerate(items)}
+        for left, right in zip(candidates, candidates[1:]):
+            if items[positions[left["last"]]]["asset"] == items[positions[right["first"]]]["asset"]:
+                middle = (positions[left["last"]]+positions[right["first"]])//2
+                left["context_last"] = items[middle]["id"]
+                right["context_first"] = items[middle+1]["id"]
     pool = copy.deepcopy(previous["scene_pool"]) if reuse else []
     if reuse:
         active = {s["beat"]["id"] for s in previous["sequences"]}

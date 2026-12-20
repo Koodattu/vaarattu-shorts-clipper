@@ -14,6 +14,11 @@ from .llm import ModelAnchorError, ModelOutputError
 
 VERSION = "highlights-v2"
 RULES = """Make an enjoyable condensed episode of a Finnish gaming stream, in source order.
+The creator mostly speaks Finnish. English game terms and code switching are normal. Characters,
+announcers and teammates often speak English. Require a contribution from the creator: what
+would the viewer miss without them? Reject even great scripted dialogue, cutscenes, or team
+calls carrying the entire scene. Keep only the trigger needed for a specific reply, imitation,
+interpretation or consequence. A generic acknowledgement is insufficient. Never guess speakers.
 Keep the streamer's personality, entertaining commentary, exchanges, jokes, setups and reactions.
 A scene need not be a standalone viral clip or have an exceptional punchline. Remove routine chatter,
 repetition and filler inside scenes while preserving meaning, attribution and natural thought boundaries.
@@ -224,7 +229,17 @@ def discover(items, evaluator, progress, warnings=None):
         evaluator.check()
         core, context = pending.pop(0)
         payload = {"owned_first": core[0]["id"], "owned_last": core[-1]["id"], "speech": speech_rows(context)}
-        system = RULES+"\nMap distinct source scenes with enjoyable commentary, personality, exchanges or speech-supported events. Use natural topic/event boundaries, not just isolated punchlines. Describe what connects the scene and any nearby setup, reaction or callback. These scenes will be internally edited before final selection. Choose sequences overlapping the owned range. Surrounding context may supply setup or payoff; do not propose material entirely outside the owned range. Note useful continuation or missing setup. Empty beats are valid; propose only worthwhile material."
+        system = RULES + """
+Read through the whole owned range. Trace mini-stories: goal, attempt, unexpected turn and
+aftermath. Look across brief interruptions for the result. Also scan quiet exchanges near pauses:
+a dry contradiction or change of mind can carry a scene. Allow wider arcs than a standalone Short.
+Include concrete commentary, banter or personal stories that change or explain what happens.
+Skip repeated attempts with no new information, routine menus, logistics and idle play.
+Propose the smallest continuous range covering each distinct development, including the setup
+and the actual ending. Surrounding context can complete a scene overlapping the owned range.
+Never repeat a scene entirely outside it. In reason identify the creator's contribution and what
+changes. Use continuation for a specific nearby dependency, callback or missing payoff, else "".
+No quota. Empty beats are valid."""
         if evaluator.request_size(system, json.dumps(payload, ensure_ascii=False), Scan) > evaluator.discovery_budget:
             if len(core) < 2:
                 raise ValueError("One transcript passage exceeds the model context.")
@@ -268,7 +283,10 @@ def discover(items, evaluator, progress, warnings=None):
         if (merged and a <= positions[merged[-1]["last"]]
                 and items[a]["asset"] == items[positions[merged[-1]["first"]]]["asset"]
                 and items[b]["end_us"]-items[positions[merged[-1]["first"]]]["start_us"] <= 900000000):
-            merged[-1]["last"] = items[max(b, positions[merged[-1]["last"]])]["id"]
+            if b > positions[merged[-1]["last"]]:
+                # A later scan can supply the payoff missing at the first window's edge.
+                merged[-1]["last"] = beat["last"]
+                merged[-1]["continuation"] = beat["continuation"] or beat["reason"][:180]
             merged[-1]["value"] = max(beat["value"], merged[-1]["value"])
         else:
             merged.append(beat)

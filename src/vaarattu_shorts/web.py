@@ -15,8 +15,9 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BeforeValidator, Field, TypeAdapter
 
-from . import buffer, caption_correction, clip_trim, catalog, delivery, discover, highlight_sources, highlights, r2, recordings, stream_data, tighten, twitch_catalog
+from . import analytics, buffer, caption_correction, clip_trim, catalog, delivery, discover, highlight_sources, highlights, r2, recordings, stream_data, tighten, twitch_catalog
 from .context_repair import ContextRequest
+from . import reprocess
 from .contracts import REASONING_EFFORTS, ReasoningEffort, MIN_CLIP_US, ClipAnalysisOptions, EditRequest, LayoutSave, RunRequest, Word, clip_duration_limit, source_url
 from .llm import PROVIDERS, check_provider, codex_settings
 from .model_choices import preference, profiles, save_preference, with_override
@@ -184,6 +185,7 @@ def create_app(settings):
         channel = store.channel(settings.youtube_channel_id)
         twitch = store.twitch_channel(settings.twitch_channel)
         return {
+            "prepared_batch": reprocess.prepared_batch(settings),
             "channel_id": settings.youtube_channel_id,
             "channel_title": channel["title"] if channel else "",
             "configured": bool(os.environ.get("YOUTUBE_API_KEY", "").strip()),
@@ -269,6 +271,10 @@ def create_app(settings):
                   "asr_flash_attention": settings.asr_flash_attention,
                   **({"codex": codex_settings(body.codex_model)} if body.provider == "codex" else {})}
         return {"id": highlights_store.admit(config, idempotency_key)}
+
+    @app.get("/api/analytics")
+    def analytics_report():
+        return analytics.report(settings.work, store, highlights_store)
 
     @app.get("/api/highlights")
     def list_highlights():
@@ -447,7 +453,24 @@ def create_app(settings):
 
     @app.get("/api/delivery")
     def get_delivery():
-        return {"recordings": delivery.recordings(store), "plan": delivery.posting_plan(store)}
+        with store.connect() as db:
+            pending = db.execute("SELECT COUNT(*) FROM pending_removals").fetchone()[0]
+        return {"recordings": delivery.recordings(store), "plan": delivery.posting_plan(store),
+                "pending_removals": pending}
+
+    @app.post("/api/delivery/retry-removals")
+    def retry_removals():
+        return {"remaining": reprocess.drain(settings, store)}
+
+    @app.get("/api/runs/{run_id}/deletion")
+    def preview_deletion(run_id: str):
+        with store.connect() as db:
+            db.execute("BEGIN")
+            return reprocess.preview(db, run_id)
+
+    @app.delete("/api/runs/{run_id}")
+    def delete_shorts_run(run_id: str, token: str = Body(min_length=64, max_length=64), keep: int = Body(ge=0)):
+        return publishing_action(reprocess.delete_run, settings, store, run_id, token, keep)
 
     @app.get("/api/publishing/storage")
     def publishing_storage():

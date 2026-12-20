@@ -588,6 +588,10 @@ class Evaluator:
                     actual = (input_tokens * input_rate + output_tokens * output_rate) / 1e6
                     if self.provider == "openai" and self.model == ASTRA:
                         details = raw["usage"].get("input_tokens_details") or {}
+                        if audio:
+                            measured["audio_seconds"] = sum(len(wav) / 32000 for _, wav in audio)
+                            if type(details.get("audio_tokens")) is int:
+                                measured["audio_cost"] = details["audio_tokens"] * input_rate / 1e6
                         writes = details.get("cache_write_tokens") or 0
                         hits = measured["cached_input_tokens"] or 0
                         actual += (writes * 2 - hits * 7.6) / 1e6
