@@ -14,8 +14,10 @@ class Element {
 }
 async function setup({post,search}={}){
   const directory=path.join(__dirname,"../src/vaarattu_shorts/static");
-  const nodes=new Map([...fs.readFileSync(path.join(directory,"index.html"),"utf8").matchAll(/\bid="([^"]+)"/g)].map(m=>[m[1],new Element()]));
-  for(const [id,value] of Object.entries({"video-filter":"all",provider:"openai",layout:"a".repeat(32),"local-model":"gemma4-31b",context:"16384",budget:"2","discovery-reasoning":"high","verification-reasoning":"medium","video-encoder":"libx264"}))nodes.get(id).value=value;
+  const html=fs.readFileSync(path.join(directory,"index.html"),"utf8");
+  const nodes=new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>[m[1],new Element()]));
+  const budget=html.match(/id="budget"[^>]*value="([^"]+)"/)?.[1]??"";
+  for(const [id,value] of Object.entries({"video-filter":"all",provider:"openai",layout:"a".repeat(32),"local-model":"gemma4-31b",context:"16384",budget,"discovery-reasoning":"high","verification-reasoning":"medium","video-encoder":"libx264"}))nodes.get(id).value=value;
   const videos=Array.from({length:14},(_,i)=>({id:String(i),provider:i===1?"twitch":"youtube",title:`Recording ${i}`,url:i===1?"https://www.twitch.tv/videos/123":"https://www.youtube.com/watch?v="+String(i).padStart(11,"a"),available:i!==3,processed:false,state:"not_started"}));
   const requests=[],runs=[];let key=0;
   const context=vm.createContext({setTimeout:()=>0,crypto:{randomUUID:()=>`request-key-${++key}`},

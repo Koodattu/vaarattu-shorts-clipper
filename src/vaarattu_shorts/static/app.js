@@ -118,7 +118,7 @@ function initWorkspaceModel(state){
   }
   open.disabled=false;
   open.onclick=()=>{
-    select.value=workspaceModel.choice;budget.value=workspaceModel.budget_usd??"";
+    select.value=workspaceModel.choice;budget.value=workspaceModel.budget_usd??$("budget").defaultValue;
     draftFields(workspaceModel.reasoning_effort);failure.hidden=true;dialog.showModal();
   };
   select.onchange=()=>draftFields(effort.value);

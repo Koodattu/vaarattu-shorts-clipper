@@ -812,11 +812,14 @@ test("Codex selection disables dollar cap and renders unknown costs", async()=>{
   assert.equal(nodes.get("budget").disabled,false);
   assert.equal(nodes.get("budget-field").hidden,false);
 
+  nodes.get("budget").defaultValue=html.match(/id="budget"[^>]*value="([^"]+)"/)?.[1];
+  assert.equal(Number(html.match(/id="highlight-budget"[^>]*value="([^"]+)"/)?.[1]),2);
   const workspace=nodes.get("workspace-model"),apply=nodes.get("workspace-model-form").onsubmit;
   const open=nodes.get("workspace-model-open"),dialog=nodes.get("workspace-model-dialog"),effort=nodes.get("workspace-effort");
   open.onclick();
   workspace.value="openai";workspace.onchange();
   assert.equal(nodes.get("workspace-budget-field").hidden,false);
+  assert.equal(Number(nodes.get("workspace-budget").value),2,"New workspace limits use the recording default");
   nodes.get("workspace-model-cancel").onclick();open.onclick();
   assert.equal(workspace.value,"default","Cancel discards the draft");
   workspace.value="codex:gpt-6.1-terra";workspace.onchange();effort.value="high";
